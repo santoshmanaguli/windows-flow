@@ -1210,9 +1210,12 @@ impl App {
                     if r.target.to_lowercase().ends_with("\\explorer.exe") {
                         continue;
                     }
-                    let name = self.cx.names.get(&r.target);
-                    list = list.add(FORCE + self.force.len(), &name, false);
-                    self.force.push((name, r.windows[0]));
+                    self.force.push((self.cx.names.get(&r.target), r.windows[0]));
+                }
+                // By name, not by last use: the same program is always in the same place.
+                self.force.sort_by_key(|(name, _)| name.to_lowercase());
+                for (i, (name, _)) in self.force.iter().enumerate() {
+                    list = list.add(FORCE + i, name, false);
                 }
                 if self.force.is_empty() {
                     list = list.note("No programs are open");
