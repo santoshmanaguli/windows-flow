@@ -35,6 +35,7 @@ pub enum Act {
     HideTaskbar,
     AutoUpdate,
     FinishUpdate,
+    CheckUpdate,
     Calendar,
     WifiMenu,
     WifiFlyout,
@@ -69,9 +70,10 @@ pub enum Act {
 impl Act {
     pub fn from_id(id: usize) -> Option<Act> {
         use Act::*;
-        const ALL: [Act; 41] = [
+        const ALL: [Act; 42] = [
             AutoUpdate,
             FinishUpdate,
+            CheckUpdate,
             Calendar,
             WifiMenu,
             WifiFlyout,

@@ -28,7 +28,8 @@ transparent and click-through; every way of giving it back undoes that first.
 ## Windows into icons
 
 The compositor can show a live picture of a window, also a minimised one, inside a window of ours (`DwmRegisterThumbnail`).
-The genie is 40 to 200 such pictures, each showing one row. The graphics card scales them; we only say where they go. No
+The genie is up to 120 such pictures, each showing one row. Each animation is timed, and the next one uses more or fewer
+rows to fit the computer; a slow one moves the window in one piece. The graphics card scales them; we only say where they go. No
 pixels of other programs are read, so there is nothing to copy and nothing to leak.
 
 The animation of Windows itself would run at the same time. It is switched off for the session with a note, and given
@@ -45,6 +46,9 @@ one to give back the taskbar and end. No version is installed twice, so a mislab
 
 Windows reports every step of the pointer as an object that moved. Hooked for all programs, that would wake the main loop
 hundreds of times a second. So moves are only heard from the program in front, and the hook follows it.
+
+Windows also slows down programs that are not in front. We ask for full speed, since a dock never is in front, and
+advance movements by whole screen pictures, so that waking a little late does not show.
 
 Which program a window belongs to is asked once and remembered; the question needs a process handle, or for Store apps
 Explorer.

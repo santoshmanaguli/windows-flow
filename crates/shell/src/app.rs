@@ -28,12 +28,12 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{
-            Dwm::DwmFlush,
+            Dwm::{DwmEnableMMCSS, DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO},
             Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY},
         },
         System::{
-            Com::*, Console::*, Power::SetSuspendState, Registry::*, Shutdown::LockWorkStation,
-            SystemInformation::GetTickCount, Threading::*,
+            Com::*, Console::*, Performance::QueryPerformanceFrequency, Power::SetSuspendState, Registry::*,
+            Shutdown::LockWorkStation, SystemInformation::GetTickCount, Threading::*,
         },
         UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
@@ -190,6 +190,7 @@ struct App {
 }
 
 fn run() -> Result<()> {
+    full_speed();
     win::register()?;
     let mut dock = Dock::new()?;
     DOCK.store(dock.surf.hwnd.0, Ordering::Relaxed);
@@ -264,6 +265,7 @@ impl App {
     fn run(&mut self) {
         let mut last = Instant::now();
         let mut moving = false;
+        let mut period = None;
         loop {
             let mut msg = MSG::default();
             unsafe {
@@ -289,7 +291,18 @@ impl App {
             }
             // After a rest the clock starts at one ordinary frame, not at the whole rest.
             let now = Instant::now();
-            let dt = if moving { (now - last).as_secs_f32().min(0.1) } else { 1.0 / 120.0 };
+            let passed = (now - last).as_secs_f32();
+            if !moving {
+                period = refresh_period();
+            }
+            // Steps of whole screen pictures: a thread that woke a little late or early must
+            // not make a movement uneven, for the screen shows them evenly.
+            let dt = match period {
+                _ if !moving => period.unwrap_or(1.0 / 120.0),
+                Some(p) => ((passed / p).round().max(1.0) * p).min(0.1),
+                None => passed.min(0.1),
+            };
+            let late = moving && passed > 1.6 * period.unwrap_or(1.0 / 60.0);
             last = now;
             let d = self.dock.step(dt, &mut self.cx);
             let b = self.bar.step(dt, &self.cx);
@@ -319,7 +332,7 @@ impl App {
             if self.calendar.sheet.surf.visible && (k || self.calendar.sheet.dirty) {
                 self.calendar.paint(&mut self.cx);
             }
-            let g = self.genie.step(dt);
+            let g = self.genie.step(dt, late);
             moving = d || b || f || m || p || k || g;
             if moving {
                 // Wait until the screen has taken this frame.
@@ -499,7 +512,7 @@ impl App {
                     SetTimer(Some(dock), UPDATE, UPDATE_EVERY, None);
                 }
                 if self.cx.cfg.auto_update && self.bar.updated.is_none() {
-                    self.cx.workers.update();
+                    self.cx.workers.update(false);
                 }
             }
             // A new version is in place. Change to it when nobody would see.
@@ -638,7 +651,14 @@ impl App {
                     store::save_config(&self.cx.cfg);
                     self.bar.dirty = true;
                 }
-                News::Updated(version) => {
+                News::NoUpdate(asked) => tell(if asked {
+                    format!("You have the newest version, {VERSION}.")
+                } else {
+                    "GitHub could not be reached, or its answer could not be checked. Try again later.".into()
+                }),
+                // Asked for, so change to it at once.
+                News::Updated(_, true) => self.act(Act::FinishUpdate),
+                News::Updated(version, false) => {
                     self.bar.updated = Some(version);
                     unsafe {
                         SetTimer(Some(self.dock.surf.hwnd), QUIET, 30_000, None);
@@ -907,9 +927,10 @@ impl App {
             Act::AutoUpdate => {
                 c.auto_update = !c.auto_update;
                 if c.auto_update {
-                    self.cx.workers.update();
+                    self.cx.workers.update(false);
                 }
             }
+            Act::CheckUpdate => return self.cx.workers.update(true),
             Act::FinishUpdate => {
                 self.quit = update::start_new();
                 return;
@@ -991,17 +1012,49 @@ impl App {
 }
 
 fn about() {
+    tell(format!(
+        "Taranga {VERSION}\n\nA dock, menu bar and search for Windows.\nFree and open source under the GPL, version 3.\n\
+         Text is set in Inter, under the SIL Open Font License."
+    ));
+}
+
+fn tell(text: String) {
     // On its own thread, so that the dock goes on moving behind it.
-    std::thread::spawn(|| {
-        let text = format!(
-            "Taranga {VERSION}\n\nA dock, menu bar and search for Windows.\nFree and open source under the GPL, version 3.\n\
-             Text is set in Inter, under the SIL Open Font License."
-        );
+    std::thread::spawn(move || {
         let text = wide(&text);
         unsafe {
-            MessageBoxW(None, PCWSTR(text.as_ptr()), w!("About Taranga"), MB_OK | MB_SETFOREGROUND);
+            MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Taranga"), MB_OK | MB_SETFOREGROUND);
         }
     });
+}
+
+/// Ask Windows for full speed. It slows down programs that are not in front, to save
+/// power, and a dock never is in front. While nothing moves we do nothing at any speed.
+fn full_speed() {
+    let on = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    unsafe {
+        let size = size_of_val(&on) as u32;
+        let _ =
+            SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, (&raw const on).cast(), size);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        let _ = DwmEnableMMCSS(true);
+    }
+}
+
+/// Seconds between two pictures of the screen, if Windows says.
+fn refresh_period() -> Option<f32> {
+    let mut t = DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+    let mut per_second = 0;
+    unsafe {
+        DwmGetCompositionTimingInfo(HWND::default(), &mut t).ok()?;
+        QueryPerformanceFrequency(&mut per_second).ok()?;
+    }
+    let period = t.qpcRefreshPeriod as f32 / per_second as f32;
+    (0.003..0.05).contains(&period).then_some(period)
 }
 
 /// Switch Windows and its programs between light and dark, as Settings does.

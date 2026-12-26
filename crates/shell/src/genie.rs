@@ -9,8 +9,8 @@
 //! switched off while we run, for this session only, and given back like the taskbar.
 
 use crate::{apps, store, taskbar, win::Surface};
-use std::collections::HashMap;
-use taranga_core::genie::{opacity, rows, Area};
+use std::{collections::HashMap, time::Instant};
+use taranga_core::genie::{next_count, opacity, rows, Area, FIRST};
 use windows::{
     core::w,
     Win32::{
@@ -39,6 +39,16 @@ struct Run {
     opening: bool,
     /// Open, and waiting this long for the real window to show itself.
     waiting: Option<f32>,
+    frames: Frames,
+}
+
+/// How one animation went.
+#[derive(Clone, Copy, Default)]
+struct Frames {
+    all: u32,
+    late: u32,
+    /// Milliseconds spent on all of them.
+    work: f32,
 }
 
 #[derive(Default)]
@@ -46,6 +56,8 @@ pub struct Genie {
     runs: Vec<Run>,
     /// Where windows were last seen; a minimised window no longer knows.
     places: HashMap<isize, RECT>,
+    /// Rows for the next animation. None until the first one.
+    count: Option<usize>,
 }
 
 impl Genie {
@@ -98,7 +110,8 @@ impl Genie {
         if self.runs.len() >= MOST {
             return false;
         }
-        let Some(mut run) = Run::new(h, place, icon, opening) else { return false };
+        let count = *self.count.get_or_insert_with(known_count);
+        let Some(mut run) = Run::new(h, place, icon, opening, count) else { return false };
         run.draw();
         unsafe {
             // Under the dock, so that the window ends behind its icon.
@@ -111,14 +124,34 @@ impl Genie {
     }
 
     /// Move everything forward. Returns true while there is movement.
-    pub fn step(&mut self, dt: f32) -> bool {
-        self.runs.retain_mut(|r| r.step(dt));
+    pub fn step(&mut self, dt: f32, late: bool) -> bool {
+        let alone = self.runs.len() == 1;
+        let mut went = None;
+        self.runs.retain_mut(|r| {
+            let more = r.step(dt, late);
+            if !more && alone && r.frames.all > 8 {
+                went = Some((r.pictures.len(), r.frames));
+            }
+            more
+        });
+        if let Some((count, f)) = went {
+            let n = f.all as f32;
+            let next = next_count(count, f.work / n, f.late as f32 / n);
+            self.count = Some(next);
+            let said = format!(
+                "{next}\n{} frames, {} late, {:.2} ms each, {count} rows\n",
+                f.all,
+                f.late,
+                f.work / n
+            );
+            store::write(COUNT, &said);
+        }
         !self.runs.is_empty()
     }
 }
 
 impl Run {
-    fn new(h: HWND, place: RECT, icon: RECT, opening: bool) -> Option<Self> {
+    fn new(h: HWND, place: RECT, icon: RECT, opening: bool, count: usize) -> Option<Self> {
         let mut surf = Surface::new(w!("Taranga Window"), false).ok()?;
         let (w, high) = (place.right - place.left, place.bottom - place.top);
         let first = unsafe { DwmRegisterThumbnail(surf.hwnd, h) }.ok()?;
@@ -126,9 +159,12 @@ impl Run {
         let source = unsafe { DwmQueryThumbnailSourceSize(first) }.unwrap_or_default();
         // A window that was minimised before anyone looked has no picture of its inside.
         let good = source.cx * 2 > w && source.cy * 2 > high && w > 0 && high > 0;
-        for _ in 1..(source.cy / 5).clamp(40, 200) {
-            if let Some(p) = good.then(|| unsafe { DwmRegisterThumbnail(surf.hwnd, h) }.ok()).flatten() {
-                pictures.push(p);
+        let begin = Instant::now();
+        // A slow computer gets fewer rows rather than a late start.
+        while good && pictures.len() < count && begin.elapsed().as_millis() < 6 {
+            match unsafe { DwmRegisterThumbnail(surf.hwnd, h) } {
+                Ok(p) => pictures.push(p),
+                Err(_) => break,
             }
         }
         // The picture leaves out the invisible borders at the sides and the foot.
@@ -155,12 +191,23 @@ impl Run {
             surf.present(all.left, all.top, 1.0);
         }
         let t = if opening { 1.0 } else { 0.0 };
-        let run = Self { window: h, surf, pictures, source, from, icon, t, opening, waiting: None };
+        let run = Self {
+            window: h,
+            surf,
+            pictures,
+            source,
+            from,
+            icon,
+            t,
+            opening,
+            waiting: None,
+            frames: Frames::default(),
+        };
         good.then_some(run)
     }
 
     /// False when it is over.
-    fn step(&mut self, dt: f32) -> bool {
+    fn step(&mut self, dt: f32, late: bool) -> bool {
         if let Some(t) = &mut self.waiting {
             // The real window needs a moment to paint itself below us.
             *t += dt;
@@ -171,7 +218,11 @@ impl Run {
         if !self.opening && self.t >= 1.0 {
             return false;
         }
+        let begin = Instant::now();
         self.draw();
+        self.frames.all += 1;
+        self.frames.late += late as u32;
+        self.frames.work += begin.elapsed().as_secs_f32() * 1000.0;
         if self.opening && self.t <= 0.0 {
             apps::focus(self.window);
             self.waiting = Some(0.0);
@@ -227,6 +278,19 @@ fn usual_place(h: HWND) -> Option<RECT> {
     let (x, y) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let r = p.rcNormalPosition;
     Some(RECT { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y })
+}
+
+/// How many rows this computer manages, and how the last animation went.
+const COUNT: &str = "genie.txt";
+
+fn known_count() -> usize {
+    let known = store::read(COUNT).and_then(|s| s.lines().next()?.trim().parse().ok());
+    match known {
+        // Too slow last time, but perhaps only because of something else. Try the smallest again.
+        Some(..=1) => 16,
+        Some(n) => n.min(taranga_core::genie::MOST),
+        None => FIRST,
+    }
 }
 
 const NOTE: &str = "animation-off";

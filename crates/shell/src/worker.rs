@@ -3,7 +3,8 @@
 
 use crate::{
     apps::{self, take, APPS_FOLDER},
-    update, wifi,
+    update::{self, Found},
+    wifi,
     win::{wide, WM_WAKE},
 };
 use std::{
@@ -82,7 +83,9 @@ pub struct Glasses {
 
 pub enum News {
     /// This version is in place and runs from the next start on.
-    Updated(String),
+    Updated(String, bool),
+    /// There is none, or (false) nobody could be asked.
+    NoUpdate(bool),
     Networks(wifi::Found),
     /// A picture was picked for the corner of the bar.
     Mark(String),
@@ -123,7 +126,8 @@ pub struct Workers {
     wall: Sender<Glass>,
     sound: Sender<Sound>,
     wifi: Sender<Option<String>>,
-    update: Sender<()>,
+    /// True when the user asked, and wants an answer.
+    update: Sender<bool>,
     post: Post,
 }
 
@@ -192,10 +196,13 @@ impl Workers {
                     post.send(News::Networks(wifi::list()));
                 }
             }),
-            update: spawn(&post, |rx: Receiver<()>, post| {
-                for () in rx {
-                    if let Some(version) = update::fetch() {
-                        post.send(News::Updated(version));
+            update: spawn(&post, |rx: Receiver<bool>, post| {
+                for asked in rx {
+                    match update::fetch() {
+                        Found::New(version) => post.send(News::Updated(version, asked)),
+                        Found::Nothing if asked => post.send(News::NoUpdate(true)),
+                        Found::Failed if asked => post.send(News::NoUpdate(false)),
+                        _ => {}
                     }
                 }
             }),
@@ -212,8 +219,8 @@ impl Workers {
     pub fn backdrop(&self, g: Glass) {
         let _ = self.wall.send(g);
     }
-    pub fn update(&self) {
-        let _ = self.update.send(());
+    pub fn update(&self, asked: bool) {
+        let _ = self.update.send(asked);
     }
     pub fn networks(&self) {
         let _ = self.wifi.send(None);

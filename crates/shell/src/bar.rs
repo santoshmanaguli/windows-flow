@@ -412,6 +412,7 @@ impl Bar {
                 .act(Act::Quit, "Quit Taranga"),
         };
         let list = match (&self.updated, part) {
+            (None, Part::Logo) if update::possible() => list.act(Act::CheckUpdate, "Check for Updates"),
             (Some(v), Part::Logo) => list.line().act(Act::FinishUpdate, &format!("Restart to Use {v}")),
             _ => list,
         };

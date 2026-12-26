@@ -6,7 +6,7 @@
 
 *Taraṅga* (तरङ्ग) is Sanskrit for *wave*: the shape the dock takes under the pointer.
 
-> **State: 0.5, early.** Developed under Wine and tried on Windows 11; reports are welcome.
+> **State: 0.6, early.** Developed under Wine and tried on Windows 11; reports are welcome.
 > The pictures here come from Wine, with sample values for battery, network, music, brightness and volume.
 
 ## What it does
@@ -49,7 +49,8 @@ To remove Taranga: untick *Open at Login* if you used it, quit, then delete the 
 ## Updates
 
 Copies from the releases page look for a new version every three hours, check it, put it in place, and change to it when
-you have been away for a minute and a half. Or choose *Restart to Use …* behind the wave. The version before stays next to
+you have been away for a minute and a half. Or choose *Check for Updates*
+behind the wave, which changes to it at once. The version before stays next to
 the program as `taranga-previous.exe`; to go back, untick *Update Automatically* and swap the two names. Copies you build
 yourself do not update.
 

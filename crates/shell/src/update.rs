@@ -37,20 +37,32 @@ pub fn possible() -> bool {
     FEED.is_some()
 }
 
-/// Look for a new version and put it in place. The version, if there was one.
-pub fn fetch() -> Option<String> {
-    let answer = get(FEED?, 4 << 20).ok()?;
-    let new = release::read(std::str::from_utf8(&answer).ok()?, FILE)?;
+/// What a look for a new version found.
+pub enum Found {
+    /// Put in place; runs from the next start on.
+    New(String),
+    Nothing,
+    /// GitHub could not be asked, or gave something that cannot be trusted.
+    Failed,
+}
+
+/// Look for a new version and put it in place.
+pub fn fetch() -> Found {
+    let ask = || {
+        let answer = get(FEED?, 4 << 20).ok()?;
+        release::read(std::str::from_utf8(&answer).ok()?, FILE)
+    };
+    let Some(new) = ask() else { return Found::Failed };
     // Already in place, and waiting for a restart, or taken back by hand.
     let seen = store::read(NOTE).is_some_and(|v| v.trim() == new.version);
     if seen || !release::newer(&new.version, VERSION) {
-        return None;
+        return Found::Nothing;
     }
-    let program = get(&new.url, MOST).ok()?;
-    if !program.starts_with(b"MZ") || sha256(&program)? != new.sha256 {
-        return None;
+    let Ok(program) = get(&new.url, MOST) else { return Found::Failed };
+    if !program.starts_with(b"MZ") || sha256(&program).as_ref() != Some(&new.sha256) {
+        return Found::Failed;
     }
-    swap(&program, &new)
+    swap(&program, &new).map_or(Found::Failed, Found::New)
 }
 
 fn rename(from: &Path, to: &Path) -> bool {

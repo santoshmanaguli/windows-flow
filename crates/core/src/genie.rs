@@ -23,6 +23,28 @@ fn ease(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How many rows to use next time, from how it went: `work` is the milliseconds one frame
+/// kept us busy, `late` the share of frames that came too late. One row means the whole
+/// window shrinks in one piece, which every computer can do.
+pub fn next_count(now: usize, work: f32, late: f32) -> usize {
+    let next = match () {
+        _ if work > 5.0 || late > 0.35 => now / 3,
+        _ if work > 2.5 || late > 0.12 => now * 2 / 3,
+        _ if work < 1.2 && late < 0.04 => now + now / 4 + 1,
+        _ => now,
+    };
+    // Fewer than this look like stairs.
+    if next < 14 {
+        1
+    } else {
+        next.min(MOST)
+    }
+}
+
+/// The count to begin with on a computer we do not know, and the highest.
+pub const FIRST: usize = 40;
+pub const MOST: usize = 120;
+
 /// The rows at time `t`: 0 is the window as it stands, 1 is all of it inside the icon.
 pub fn rows(window: Area, icon: Area, t: f32, count: usize) -> impl Iterator<Item = Row> {
     let bend = ease(t / 0.5);
@@ -32,7 +54,12 @@ pub fn rows(window: Area, icon: Area, t: f32, count: usize) -> impl Iterator<Ite
     // How far the sides have come to the icon at height `y`.
     let side = move |y: f32| ease((y - window[1]) / deep) * bend;
     let n = count.max(1);
+    let whole =
+        Row { from: (0.0, 1.0), to: std::array::from_fn(|i| mix(window[i], icon[i], ease(t)).round()) };
     (0..n).map(move |i| {
+        if n == 1 {
+            return whole;
+        }
         let (a, b) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
         // Whole pixels, shared by neighbours, so that no gap opens between rows.
         let (y0, y1) = (mix(top, foot, a).round(), mix(top, foot, b).round());
@@ -81,6 +108,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn one_row_is_the_whole_window_shrinking() {
+        let at = |t| rows(WINDOW, ICON, t, 1).next().unwrap();
+        assert_eq!((at(0.0).to, at(1.0).to, at(0.4).from), (WINDOW, ICON, (0.0, 1.0)));
+    }
+
+    #[test]
+    fn the_count_fits_the_computer() {
+        let after = |work, late| (0..12).fold(FIRST, |n, _| next_count(n, work, late));
+        assert_eq!(
+            (after(0.5, 0.0), after(2.0, 0.08), after(9.0, 0.0), after(0.5, 0.6)),
+            (MOST, FIRST, 1, 1)
+        );
     }
 
     #[test]
