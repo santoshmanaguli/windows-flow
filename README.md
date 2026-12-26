@@ -2,18 +2,21 @@
 <h1 align="center">Taranga</h1>
 <p align="center">A macOS-style dock, menu bar and search for Windows 10 and 11. Small, quick, open source.</p>
 
-![Dock, menu bar and a window](docs/desktop.png)
+![Light: dock, menu bar and control centre](docs/desktop.png)
+![Dark](docs/dark.png)
 
 *Taraṅga* (तरङ्ग) is Sanskrit for *wave*: the shape the dock takes under the pointer.
 
-> **State: 0.1, first version.** Developed and tested under Wine; reports from real Windows computers are welcome.
+> **State: 0.2, early.** Developed and tested under Wine; reports from real Windows computers are welcome.
 > The pictures here come from Wine, with sample battery, Wi-Fi and volume values.
 
 ## What it does
 
 - **Dock.** Icons grow in a wave under the pointer, hop while a program starts, and show a dot while it runs. Click to
   open, show or minimise. Middle click for a new window. Right click to pin, move, close or pick a window. Can hide by itself.
-- **Menu bar.** Program in front, volume (scroll to change, click to mute), network, battery, date and time.
+  Icons of odd shapes get a plate, so that all look alike (*Uniform icons* turns that off).
+- **Menu bar.** Program in front, search, volume (scroll to change it), network, battery, date and time.
+- **Control centre.** Click volume, network or battery: a volume slider, dark mode, and switches for dock and taskbar.
 - **Search.** <kbd>Alt</kbd>+<kbd>Space</kbd> finds apps, files in Desktop, Documents and Downloads, works out sums
   (`15% * 2400`), and passes the rest to your browser.
 - Follows your wallpaper, dark or light mode, display scaling, and the Windows setting for no animations.
@@ -33,6 +36,12 @@ taranga --restore
 To remove Taranga: untick *Start with Windows* if you used it, quit, then delete the file and `%APPDATA%\Taranga`.
 
 The program is not signed, so Windows SmartScreen may warn. On a work computer, ask your IT department first.
+
+## How it sits on Windows
+
+Taranga is a layer on top. It draws its own dock, bar, menus and panels, and does not patch the Windows theme or any
+system file. Title bars, Explorer and Settings keep the look Windows gives them. The *Dark mode* switch is the one from
+Windows Settings and affects all programs.
 
 ## Settings
 
@@ -56,7 +65,7 @@ The program is `target\release\taranga.exe`.
 - With the taskbar hidden, the icons of the notification area are out of reach.
 - Glass shows the wallpaper, blurred. It does not show windows behind it.
 - Programs' own menus stay in their windows; Windows has no way to move them to the top.
-- Ideas for later: dragging icons, overview of all windows, app grid, control centre.
+- Ideas for later: dragging icons, overview of all windows, app grid.
 
 ## Privacy
 

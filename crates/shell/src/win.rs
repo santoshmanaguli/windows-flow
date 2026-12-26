@@ -31,6 +31,7 @@ pub const WM_ASK_QUIT: u32 = WM_APP + 3;
 pub enum Event {
     Move(HWND, i32, i32),
     Leave(HWND),
+    Down(HWND, i32, i32),
     Click(HWND, i32, i32),
     Menu(HWND, i32, i32),
     /// Middle click: a new window.
@@ -88,6 +89,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         // WM_MOUSELEAVE lives with the common controls.
         0x02A3 => push(Event::Leave(h)),
+        WM_LBUTTONDOWN => push(Event::Down(h, x, y)),
         WM_LBUTTONUP => push(Event::Click(h, x, y)),
         WM_RBUTTONUP => push(Event::Menu(h, x, y)),
         WM_MBUTTONUP => push(Event::Middle(h, x, y)),
@@ -294,44 +296,4 @@ pub fn wide(s: &str) -> Vec<u16> {
 pub fn from_wide(s: &[u16]) -> String {
     let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
     String::from_utf16_lossy(&s[..end])
-}
-
-/// A plain Windows menu. Entries with an empty text are separators.
-pub struct Popup(HMENU);
-
-impl Popup {
-    pub fn new() -> Option<Self> {
-        unsafe { CreatePopupMenu().ok().map(Self) }
-    }
-    pub fn add(&self, id: usize, text: &str, ticked: bool) -> &Self {
-        let mut flags = if text.is_empty() { MF_SEPARATOR } else { MF_STRING };
-        if ticked {
-            flags |= MF_CHECKED;
-        }
-        let text = wide(&text.replace('&', "&&"));
-        unsafe {
-            let _ = AppendMenuW(self.0, flags, id, PCWSTR(text.as_ptr()));
-        }
-        self
-    }
-    /// Show it and wait; 0 means nothing was chosen.
-    pub fn ask(&self, owner: HWND, x: i32, y: i32, above: bool) -> usize {
-        let align = if above { TPM_BOTTOMALIGN } else { TPM_TOPALIGN };
-        unsafe {
-            // Without this the menu would not close on a click elsewhere.
-            let _ = SetForegroundWindow(owner);
-            let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | align;
-            let id = TrackPopupMenu(self.0, flags, x, y, None, owner, None);
-            let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
-            id.0 as usize
-        }
-    }
-}
-
-impl Drop for Popup {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = DestroyMenu(self.0);
-        }
-    }
 }

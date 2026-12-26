@@ -3,8 +3,9 @@
 use crate::{
     apps::{self, Running},
     cx::{Act, Cx},
+    menu::{At, List},
     taskbar::Edge,
-    win::{from_wide, Popup, Surface},
+    win::{from_wide, Surface},
 };
 use taranga_core::{
     dock::{self, Slot, Wave},
@@ -84,6 +85,10 @@ pub struct Dock {
     /// Icon size at rest, in real pixels.
     icon: f32,
     floor: i32,
+    /// What the open menu is about.
+    asked: Option<(String, Vec<HWND>, bool)>,
+    /// A menu is open; stay as we are.
+    pub held: bool,
     pub dirty: bool,
 }
 
@@ -106,6 +111,8 @@ impl Dock {
             pos: (0, 0),
             icon: 48.0,
             floor: 0,
+            asked: None,
+            held: false,
             dirty: true,
         })
     }
@@ -332,9 +339,7 @@ impl Dock {
             self.dirty = false;
             return;
         }
-        c.shadow(glass, round, 16.0 * f, 5.0 * f, Color::BLACK.alpha(if cx.dark { 0.34 } else { 0.22 }));
-        c.glass(glass, round, &self.strip);
-        c.outline(glass, round, 1.0f32.max(f * 0.8), cx.rim());
+        cx.plate(&mut c, glass, round, &self.strip, 17.0 * f);
 
         let mut label = None;
         for (i, s) in self.items.iter().zip(&self.slots) {
@@ -395,6 +400,9 @@ impl Dock {
     }
 
     pub fn moved(&mut self, x: i32) {
+        if self.held {
+            return;
+        }
         self.pointer = Some(x as f32);
         self.hover.target = 1.0;
         self.dirty = true;
@@ -405,13 +413,16 @@ impl Dock {
     fn name_it(&mut self) {
         let under = self.pointer.filter(|_| self.hover.target > 0.5).and_then(|x| self.at(x as i32));
         let under = under.map(|i| &self.items[i]).filter(|i| i.kind != Kind::Line);
-        self.label.target = under.is_some() as u8 as f32;
+        self.label.target = (under.is_some() && !self.held) as u8 as f32;
         if let Some(i) = under.filter(|i| i.name != self.label_text) {
             self.label_text = i.name.clone();
         }
     }
 
     pub fn left(&mut self) {
+        if self.held {
+            return;
+        }
         self.hover.target = 0.0;
         self.label.target = 0.0;
         self.dirty = true;
@@ -453,66 +464,79 @@ impl Dock {
         }
     }
 
-    /// Right click. Changes to pins are made here; the rest is for the caller.
-    pub fn menu(&mut self, cx: &mut Cx, x: i32) -> Option<Act> {
-        let menu = Popup::new()?;
+    /// What a right click at `x` offers, and where.
+    pub fn menu(&mut self, cx: &Cx, x: i32) -> (List, At) {
         let item = self.at(x).filter(|&i| self.items[i].kind != Kind::Line);
-        let sx = self.pos.0 + item.map_or(x as f32, |i| self.slots[i].left) as i32;
-        let sy = self.floor - (self.icon + 2.0 * self.pad(cx) + 12.0 * cx.scale) as i32;
+        let at = At {
+            x: self.pos.0 + item.map_or(x as f32, |i| self.slots[i].center()) as i32,
+            y: self.floor - (self.icon * cx.cfg.magnify + self.pad(cx) + 16.0 * cx.scale) as i32,
+            upward: true,
+            centred: true,
+        };
+        self.asked = None;
+        self.label.target = 0.0;
         let Some(n) = item else {
             let c = &cx.cfg;
-            menu.add(Act::AutoHide as usize, "Hide automatically", c.auto_hide)
+            let list = List::default()
+                .add(Act::AutoHide as usize, "Hide automatically", c.auto_hide)
                 .add(Act::Magnify as usize, "Magnify icons", c.magnify > 1.0)
+                .add(Act::Plates as usize, "Uniform icons", c.icon_plates)
                 .add(Act::HideTaskbar as usize, "Hide the Windows taskbar", c.hide_taskbar)
-                .add(0, "", false)
+                .line()
                 .add(Act::EditSettings as usize, "Edit settings file", false)
                 .add(Act::Quit as usize, "Quit Taranga", false);
-            return Act::from_id(menu.ask(self.surf.hwnd, sx, sy, true));
+            return (list, at);
         };
         let i = &self.items[n];
         if i.kind == Kind::Bin {
-            menu.add(101, "Open", false).add(102, "Empty Recycle Bin", false);
-            match menu.ask(self.surf.hwnd, sx, sy, true) {
-                101 => apps::open("shell:RecycleBinFolder"),
-                // Windows asks for confirmation itself.
-                102 => unsafe {
-                    let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
-                },
-                _ => {}
-            }
-            return None;
+            let list = List::default().add(101, "Open", false).add(102, "Empty Recycle Bin", false).danger();
+            return (list, at);
         }
+        let mut list = List::default();
         for (k, h) in i.windows.iter().take(12).enumerate() {
             let mut title = [0u16; 80];
             let len = unsafe { GetWindowTextW(*h, &mut title) };
-            menu.add(200 + k, &from_wide(&title[..len.max(0) as usize]), self.active == Some(*h));
+            list = list.add(200 + k, &from_wide(&title[..len.max(0) as usize]), self.active == Some(*h));
         }
-        if !i.windows.is_empty() {
-            menu.add(0, "", false);
-        }
-        menu.add(103, if i.windows.is_empty() { "Open" } else { "New window" }, false).add(
+        list = list.line().add(103, if i.windows.is_empty() { "Open" } else { "New window" }, false).add(
             104,
             "Keep in dock",
             i.pinned,
         );
         if i.pinned && n > 0 {
-            menu.add(106, "Move left", false);
+            list = list.add(106, "Move left", false);
         }
         if i.pinned && self.items.get(n + 1).is_some_and(|i| i.pinned) {
-            menu.add(107, "Move right", false);
+            list = list.add(107, "Move right", false);
         }
         if !i.windows.is_empty() {
             let all = if i.windows.len() > 1 { "Close all windows" } else { "Close window" };
-            menu.add(0, "", false).add(105, all, false);
+            list = list.line().add(105, all, false).danger();
         }
-        let (target, windows, pinned) = (i.target.clone(), i.windows.clone(), i.pinned);
-        let chosen = menu.ask(self.surf.hwnd, sx, sy, true);
+        self.asked = Some((i.target.clone(), i.windows.clone(), i.pinned));
+        (list, at)
+    }
+
+    /// Carry out a choice from [`Dock::menu`].
+    pub fn picked(&mut self, cx: &mut Cx, id: usize) {
+        match id {
+            101 => return apps::open("shell:RecycleBinFolder"),
+            // Windows asks for confirmation itself.
+            102 => {
+                std::thread::spawn(|| unsafe {
+                    let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
+                });
+                return;
+            }
+            _ => {}
+        }
+        let Some((target, windows, pinned)) = self.asked.take() else { return };
         let pins = cx.cfg.pins.get_or_insert_with(Vec::new);
         let at = pins.iter().position(|p| *p == target);
-        match (chosen, at) {
+        match (id, at) {
             (103, _) => {
-                if windows.is_empty() {
-                    self.items[n].waiting = Some(0.0);
+                if let Some(i) = self.items.iter_mut().find(|i| i.target == target) {
+                    i.waiting = windows.is_empty().then_some(0.0);
                 }
                 apps::open(&target);
             }
@@ -523,12 +547,11 @@ impl Dock {
             (105, _) => windows.iter().for_each(|h| apps::close(*h)),
             (106, Some(p)) if p > 0 => pins.swap(p, p - 1),
             (107, Some(p)) if p + 1 < pins.len() => pins.swap(p, p + 1),
-            (id @ 200..=211, _) => apps::focus(windows[id - 200]),
+            (id @ 200..=211, _) => windows.get(id - 200).into_iter().for_each(|h| apps::focus(*h)),
             _ => {}
         }
-        if matches!(chosen, 104 | 106 | 107) {
+        if matches!(id, 104 | 106 | 107) {
             crate::store::save_config(&cx.cfg);
         }
-        None
     }
 }

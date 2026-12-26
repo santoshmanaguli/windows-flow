@@ -3,6 +3,7 @@
 
 use crate::{
     apps::{self, take, APPS_FOLDER},
+    cx::PLATE_GAP,
     win::{wide, WM_WAKE},
 };
 use std::{
@@ -10,7 +11,7 @@ use std::{
     sync::mpsc::*,
     time::Duration,
 };
-use taranga_paint::{Backdrop, Color, Image};
+use taranga_paint::{Backdrop, Canvas, Color, Image, Rect};
 use windows::{
     core::{Result, GUID, PCWSTR},
     Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation},
@@ -60,6 +61,7 @@ pub enum News {
 pub enum Sound {
     Change(i32),
     ToggleMute,
+    Set(u8),
 }
 
 /// Look of the glass for one screen.
@@ -72,7 +74,7 @@ pub struct Glass {
 
 pub struct Workers {
     pub news: Receiver<News>,
-    icons: Sender<(String, i32)>,
+    icons: Sender<(String, i32, bool)>,
     index: Sender<bool>,
     wall: Sender<Glass>,
     sound: Sender<Sound>,
@@ -110,9 +112,9 @@ impl Workers {
         let post = Post(tx, wake.0 as isize);
         Self {
             news,
-            icons: spawn(&post, |rx: Receiver<(String, i32)>, post| {
-                for (target, size) in rx {
-                    let img = icon(&target, size);
+            icons: spawn(&post, |rx: Receiver<(String, i32, bool)>, post| {
+                for (target, size, plate) in rx {
+                    let img = icon(&target, size).map(|i| if plate { dress(i, size) } else { i });
                     post.send(News::Icon(target, img));
                 }
             }),
@@ -133,8 +135,8 @@ impl Workers {
         }
     }
 
-    pub fn icon(&self, target: &str, size: i32) {
-        let _ = self.icons.send((target.to_string(), size));
+    pub fn icon(&self, target: &str, size: i32, plate: bool) {
+        let _ = self.icons.send((target.to_string(), size, plate));
     }
     pub fn index(&self, files: bool) {
         let _ = self.index.send(files);
@@ -249,16 +251,33 @@ fn trim(w: i32, h: i32, px: Vec<u32>) -> Image {
     Image::new(side, side, cut)
 }
 
+/// Put an icon on a white plate with round corners, so that the dock looks of one piece.
+/// Icons that already are such a tile stay as they are.
+fn dress(icon: Image, size: i32) -> Image {
+    if icon.filled() > 0.86 {
+        return icon;
+    }
+    let s = size as f32;
+    let mut px = vec![0; (size * size) as usize];
+    let mut c = Canvas::new(&mut px, size, size);
+    let r = Rect::new(0.0, 0.0, s, s).grow(-s * PLATE_GAP);
+    c.shadow(r, r.w * 0.235, s * 0.04, s * 0.012, Color::BLACK.alpha(0.3));
+    c.gradient(r, r.w * 0.235, Color::rgb(0xffffff), Color::rgb(0xe4e7ee));
+    c.image(&icon, r.grow(-r.w * 0.11), 1.0);
+    c.rim(r, r.w * 0.235, 1.0f32.max(s / 128.0), Color::WHITE, Color::BLACK.alpha(0.1));
+    Image::new(size, size, px)
+}
+
 // ---- wallpaper
 
 fn backdrop(g: Glass) -> Backdrop {
-    let tint = if g.dark { Color::rgb(0x14151a).alpha(0.5) } else { Color::rgb(0xf6f6f8).alpha(0.62) };
+    let tint = if g.dark { Color::rgb(0x14151a).alpha(0.26) } else { Color::rgb(0xf6f6f8).alpha(0.4) };
     match wallpaper(g.w, g.h) {
-        Ok((w, h, px)) => Backdrop::new(w, h, px, g.w, g.h, tint, 1.5),
+        Ok((w, h, px)) => Backdrop::new(w, h, px, (g.w, g.h), tint, 1.6, g.dark),
         Err(_) => {
             let bgr = unsafe { GetSysColor(COLOR_BACKGROUND) };
             let c = Color { r: bgr as u8, g: (bgr >> 8) as u8, b: (bgr >> 16) as u8, a: 255 };
-            Backdrop::plain(c.mix(Color { a: 255, ..tint }, tint.a as f32 / 255.0))
+            Backdrop::plain(c.mix(Color { a: 255, ..tint }, tint.a as f32 / 255.0).legible(g.dark))
         }
     }
 }
@@ -400,7 +419,13 @@ fn watch(rx: Receiver<Sound>, post: Post) {
             post.send(News::Status(now));
         }
         match rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(s) => drop(apply(s)),
+            Ok(first) => {
+                // A dragged slider sends many; only the end of the queue counts for `Set`.
+                let mut all: Vec<Sound> = std::iter::once(first).chain(rx.try_iter()).collect();
+                let last = all.iter().rposition(|s| matches!(s, Sound::Set(_))).unwrap_or(0);
+                all.drain(..last);
+                all.into_iter().for_each(|s| drop(apply(s)));
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -421,6 +446,10 @@ fn apply(s: Sound) -> Result<()> {
             Sound::Change(by) => {
                 let now = v.GetMasterVolumeLevelScalar()? + by as f32 / 100.0;
                 v.SetMasterVolumeLevelScalar(now.clamp(0.0, 1.0), std::ptr::null())?;
+                v.SetMute(false, std::ptr::null())
+            }
+            Sound::Set(to) => {
+                v.SetMasterVolumeLevelScalar(to.min(100) as f32 / 100.0, std::ptr::null())?;
                 v.SetMute(false, std::ptr::null())
             }
             Sound::ToggleMute => v.SetMute(!v.GetMute()?.as_bool(), std::ptr::null()),

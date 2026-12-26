@@ -6,6 +6,8 @@ use crate::{
     cx::{Act, Cx},
     dock::Dock,
     finder::{self, Finder},
+    menu::Menu,
+    panel::Panel,
     store, taskbar,
     win::{self, wide, Event, CLASS, WM_ASK_QUIT},
     worker::{News, Workers},
@@ -122,6 +124,12 @@ struct App {
     dock: Dock,
     bar: Bar,
     finder: Finder,
+    menu: Menu,
+    panel: Panel,
+    /// The menu came from the dock, not from the bar.
+    from_dock: bool,
+    /// The window in front that is not ours.
+    behind: Option<HWND>,
     fullscreen: bool,
     quit: bool,
 }
@@ -143,7 +151,18 @@ fn run() -> Result<()> {
         taskbar::hide();
     }
     dock.dirty = true;
-    let mut app = App { cx, dock, bar, finder, fullscreen: false, quit: false };
+    let mut app = App {
+        cx,
+        dock,
+        bar,
+        finder,
+        menu: Menu::new()?,
+        panel: Panel::new()?,
+        from_dock: false,
+        behind: None,
+        fullscreen: false,
+        quit: false,
+    };
     app.bar.login = login(None);
     app.arrange();
     app.refresh();
@@ -208,7 +227,15 @@ impl App {
             if self.finder.surf.visible && (f || self.finder.dirty) {
                 self.finder.paint(&mut self.cx);
             }
-            moving = d || b || f;
+            let m = self.menu.step(dt, &self.cx);
+            if self.menu.sheet.surf.visible && (m || self.menu.sheet.dirty) {
+                self.menu.paint(&mut self.cx);
+            }
+            let p = self.panel.step(dt, &self.cx);
+            if self.panel.sheet.surf.visible && (p || self.panel.sheet.dirty) {
+                self.panel.paint(&mut self.cx);
+            }
+            moving = d || b || f || m || p;
             if moving {
                 // Wait until the screen has taken this frame.
                 let t = Instant::now();
@@ -231,7 +258,49 @@ impl App {
 
     fn handle(&mut self, e: Event) {
         let (dock, bar, find) = (self.dock.surf.hwnd, self.bar.surf.hwnd, self.finder.surf.hwnd);
+        let (menu, panel) = (self.menu.sheet.surf.hwnd, self.panel.sheet.surf.hwnd);
+        // The dock and the bar never take the keyboard, so a click on them does not close
+        // what is open by itself. It closes that and does nothing else.
+        if let Event::Click(h, ..) | Event::Menu(h, ..) | Event::Middle(h, ..) = e {
+            if (h == dock || h == bar) && (self.menu.sheet.open || self.panel.sheet.open) {
+                return self.close_sheets();
+            }
+        }
         match e {
+            Event::Move(h, x, y) if h == menu => self.menu.moved(&self.cx, x, y),
+            Event::Leave(h) if h == menu => self.menu.left(),
+            Event::Click(h, x, y) | Event::Menu(h, x, y) if h == menu => {
+                let id = self.menu.click(&self.cx, x, y);
+                self.picked(id);
+            }
+            Event::Blur(h) if h == menu => {
+                self.menu.sheet.blurred();
+                if !self.menu.sheet.open {
+                    self.release_dock();
+                }
+            }
+            Event::Move(h, x, y) if h == panel => self.panel.moved(&self.cx, x, y),
+            Event::Leave(h) if h == panel => self.panel.left(),
+            Event::Down(h, x, y) if h == panel => self.panel.down(&self.cx, x, y),
+            Event::Click(h, x, y) if h == panel => {
+                if let Some(a) = self.panel.click(&self.cx, x, y) {
+                    self.act(a);
+                }
+            }
+            Event::Wheel(h, by) if h == panel => self.panel.wheel(&self.cx, by),
+            Event::Blur(h) if h == panel => self.panel.sheet.blurred(),
+            Event::Key(k) if self.menu.sheet.open => {
+                let id = self.menu.key(k);
+                if id.is_some() || !self.menu.sheet.open {
+                    self.picked(id);
+                }
+            }
+            Event::Key(k) if self.panel.sheet.open => {
+                self.panel.key(k);
+                if !self.panel.sheet.open {
+                    self.give_back();
+                }
+            }
             Event::Move(h, x, _) if h == dock => self.dock.moved(x),
             Event::Move(h, x, _) if h == bar => self.bar.moved(x),
             Event::Move(h, x, y) if h == find => self.finder.moved(&self.cx, x, y),
@@ -239,18 +308,16 @@ impl App {
             Event::Leave(h) if h == bar => self.bar.left(),
             Event::Click(h, x, _) if h == dock => self.dock.click(x),
             Event::Click(h, x, _) | Event::Menu(h, x, _) if h == bar => {
-                if let Some(a) = self.bar.click(&self.cx, x) {
+                if let Some(a) = self.bar.click(x) {
                     self.act(a);
                 }
             }
             Event::Click(h, x, y) if h == find => self.finder.click(&self.cx, x, y),
             Event::Menu(h, x, _) if h == dock => {
-                let act = self.dock.menu(&mut self.cx, x);
-                self.dock.left();
-                self.refresh();
-                if let Some(a) = act {
-                    self.act(a);
-                }
+                let (list, at) = self.dock.menu(&self.cx, x);
+                self.from_dock = true;
+                self.dock.held = true;
+                self.menu.open(&mut self.cx, list, at);
             }
             Event::Middle(h, x, _) if h == dock => self.dock.new_window(x),
             Event::Wheel(h, by) if h == bar => self.bar.wheel(&self.cx, by),
@@ -293,23 +360,67 @@ impl App {
         }
     }
 
+    /// Something was chosen from the menu, or nothing.
+    fn picked(&mut self, id: Option<usize>) {
+        self.release_dock();
+        self.give_back();
+        let Some(id) = id else { return };
+        match Act::from_id(id) {
+            Some(a) => self.act(a),
+            None if self.from_dock => {
+                self.dock.picked(&mut self.cx, id);
+                self.refresh();
+            }
+            None => {}
+        }
+    }
+
+    fn release_dock(&mut self) {
+        self.dock.held = false;
+        self.dock.left();
+    }
+
+    fn close_sheets(&mut self) {
+        self.menu.sheet.close();
+        self.panel.sheet.close();
+        self.release_dock();
+        self.give_back();
+    }
+
+    /// Return the keyboard to the window that had it.
+    fn give_back(&self) {
+        let front = unsafe { GetForegroundWindow() };
+        let ours = [self.menu.sheet.surf.hwnd, self.panel.sheet.surf.hwnd];
+        if let Some(h) = self.behind.filter(|_| ours.contains(&front)) {
+            unsafe {
+                let _ = SetForegroundWindow(h);
+            }
+        }
+    }
+
     fn news(&mut self) {
         while let Ok(n) = self.cx.workers.news.try_recv() {
             match n {
                 News::Icon(target, img) => {
                     self.cx.icon_ready(target, img);
                     self.dock.dirty = true;
-                    self.finder.dirty = true;
+                    self.finder.dirty = self.finder.open;
                 }
                 News::Backdrop(b) => {
                     self.cx.back = b;
                     self.dock.reglass(&self.cx);
                     self.bar.reglass(&self.cx);
+                    for s in [&mut self.menu.sheet, &mut self.panel.sheet] {
+                        if s.open {
+                            s.reglass(&self.cx);
+                        }
+                    }
                 }
                 News::Apps(a) => self.finder.set_apps(a),
                 News::Files(f) => self.finder.set_files(f),
                 News::Status(s) => {
                     self.bar.status = s;
+                    self.panel.news(s);
                     self.bar.dirty = true;
                 }
             }
@@ -331,9 +442,16 @@ impl App {
     fn refresh(&mut self) {
         PENDING.store(false, Ordering::Relaxed);
         let front = unsafe { GetForegroundWindow() };
-        let active = (!front.is_invalid()).then_some(front);
+        let mut pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(front, Some(&mut pid));
+        }
+        // Our own menus and search do not change which program is in front.
+        if pid != std::process::id() {
+            self.behind = (!front.is_invalid()).then_some(front);
+        }
+        let active = self.behind;
         self.dock.update(&mut self.cx, apps::running(), active);
-        // Our own menus and search keep the name of the program behind them.
         if let Some(target) = active.and_then(apps::target_of) {
             let name = self.cx.names.get(&target);
             if self.bar.app != name {
@@ -397,6 +515,24 @@ impl App {
         let c = &mut self.cx.cfg;
         match a {
             Act::Search => return self.finder.toggle(&mut self.cx),
+            Act::Menu => {
+                let (list, at) = self.bar.menu(&self.cx);
+                self.from_dock = false;
+                return self.menu.open(&mut self.cx, list, at);
+            }
+            Act::Controls => {
+                let (x, y) = (self.cx.screen.right, self.bar.corner(&self.cx).1);
+                return self.panel.open(&mut self.cx, x, y);
+            }
+            Act::Dark => {
+                set_dark(!self.cx.dark);
+                // The message to everyone may not come back to us.
+                return win::push(Event::Look);
+            }
+            Act::Plates => {
+                c.icon_plates = !c.icon_plates;
+                self.cx.forget_icons();
+            }
             Act::AutoHide => c.auto_hide = !c.auto_hide,
             Act::Magnify => c.magnify = if c.magnify > 1.0 { 1.0 } else { 1.7 },
             Act::Clock24 => c.clock_24h = !c.clock_24h,
@@ -436,6 +572,26 @@ impl App {
         store::save_config(&self.cx.cfg);
         self.bar.dirty = true;
         self.arrange();
+    }
+}
+
+/// Switch Windows and its programs between light and dark, as Settings does.
+fn set_dark(dark: bool) {
+    let light = !dark as u32;
+    unsafe {
+        for name in [w!("AppsUseLightTheme"), w!("SystemUsesLightTheme")] {
+            let _ = RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+                name,
+                REG_DWORD.0,
+                Some((&raw const light).cast()),
+                4,
+            );
+        }
+        // Everyone who draws has to hear about it, ourselves included.
+        let what = w!("ImmersiveColorSet");
+        let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(what.0 as isize));
     }
 }
 

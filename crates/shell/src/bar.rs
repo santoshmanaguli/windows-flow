@@ -3,8 +3,9 @@
 use crate::{
     apps,
     cx::{Act, Cx},
+    menu::{At, List},
     taskbar::Edge,
-    win::{from_wide, Popup, Surface},
+    win::{from_wide, Surface},
     worker::{Net, Sound, Status},
 };
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -120,7 +121,8 @@ impl Bar {
         let mut c = self.surf.canvas();
         c.clear();
         c.glass(Rect::new(0.0, 0.0, w, h), 0.0, &self.strip);
-        c.rrect(Rect::new(0.0, h - 1.0, w, 1.0), 0.0, ink.alpha(0.08));
+        c.gradient(Rect::new(0.0, 0.0, w, h), 0.0, Color::WHITE.alpha(0.05), Color::WHITE.alpha(0.0));
+        c.rrect(Rect::new(0.0, h - 1.0, w, 1.0), 0.0, Color::BLACK.alpha(if cx.dark { 0.3 } else { 0.12 }));
         for (p, r) in &parts {
             if hot == Some(*p) {
                 c.rrect(*r, 6.0 * f, ink.alpha(0.13 * glow));
@@ -174,17 +176,16 @@ impl Bar {
         }
     }
 
-    pub fn click(&mut self, cx: &Cx, x: i32) -> Option<Act> {
-        let (part, r) = self.at(x)?;
-        match part {
-            Part::Logo => return self.menu(cx, r),
-            Part::Search => return Some(Act::Search),
-            Part::Volume => cx.workers.sound(Sound::ToggleMute),
-            Part::Net => apps::open("ms-availablenetworks:"),
-            Part::Battery => apps::open("ms-settings:batterysaver"),
-            Part::Clock => apps::open("ms-actioncenter:"),
+    pub fn click(&mut self, x: i32) -> Option<Act> {
+        match self.at(x)?.0 {
+            Part::Logo => Some(Act::Menu),
+            Part::Search => Some(Act::Search),
+            Part::Volume | Part::Net | Part::Battery => Some(Act::Controls),
+            Part::Clock => {
+                apps::open("ms-actioncenter:");
+                None
+            }
         }
-        None
     }
 
     pub fn wheel(&mut self, cx: &Cx, by: i32) {
@@ -193,26 +194,35 @@ impl Bar {
         }
     }
 
-    fn menu(&self, cx: &Cx, r: Rect) -> Option<Act> {
-        let m = Popup::new()?;
+    /// Just below the bar, at the left, where the menu opens.
+    pub fn corner(&self, cx: &Cx) -> (i32, i32) {
+        (self.pos.0 + (8.0 * cx.scale) as i32, self.pos.1 + self.surf.h + (6.0 * cx.scale) as i32)
+    }
+
+    pub fn menu(&self, cx: &Cx) -> (List, At) {
         let c = &cx.cfg;
-        m.add(Act::Search as usize, "Search", false)
-            .add(0, "", false)
+        let list = List::default()
+            .add(Act::Search as usize, "Search", false)
+            .hint("Alt Space")
+            .add(Act::Controls as usize, "Control centre", false)
+            .line()
             .add(Act::AutoHide as usize, "Hide dock automatically", c.auto_hide)
             .add(Act::Magnify as usize, "Magnify icons", c.magnify > 1.0)
+            .add(Act::Plates as usize, "Uniform icons", c.icon_plates)
             .add(Act::HideTaskbar as usize, "Hide the Windows taskbar", c.hide_taskbar)
             .add(Act::Clock24 as usize, "24-hour clock", c.clock_24h)
             .add(Act::Login as usize, "Start with Windows", self.login)
             .add(Act::EditSettings as usize, "Edit settings file", false)
-            .add(0, "", false)
+            .line()
             .add(Act::Lock as usize, "Lock", false)
+            .hint("Win L")
             .add(Act::Sleep as usize, "Sleep", false)
             .add(Act::Restart as usize, "Restart\u{2026}", false)
             .add(Act::ShutDown as usize, "Shut down\u{2026}", false)
-            .add(0, "", false)
+            .line()
             .add(Act::Quit as usize, "Quit Taranga", false);
-        let (x, y) = (self.pos.0 + r.x as i32, self.pos.1 + self.surf.h);
-        Act::from_id(m.ask(self.surf.hwnd, x, y, false))
+        let (x, y) = self.corner(cx);
+        (list, At { x, y, upward: false, centred: false })
     }
 }
 
@@ -236,7 +246,7 @@ fn clock(h24: bool) -> String {
     }
 }
 
-fn speaker(c: &mut Canvas, o: (f32, f32), f: f32, volume: u8, muted: bool, ink: Color) {
+pub fn speaker(c: &mut Canvas, o: (f32, f32), f: f32, volume: u8, muted: bool, ink: Color) {
     let x = o.0 - 5.0 * f;
     c.rrect(Rect::new(x - 3.6 * f, o.1 - 2.1 * f, 3.6 * f, 4.2 * f), 0.8 * f, ink);
     let cone = [
@@ -259,7 +269,7 @@ fn speaker(c: &mut Canvas, o: (f32, f32), f: f32, volume: u8, muted: bool, ink: 
     }
 }
 
-fn net(c: &mut Canvas, o: (f32, f32), f: f32, net: Net, ink: Color) {
+pub fn net(c: &mut Canvas, o: (f32, f32), f: f32, net: Net, ink: Color) {
     let foot = (o.0, o.1 + 4.6 * f);
     match net {
         Net::Cable => {
@@ -284,7 +294,7 @@ fn net(c: &mut Canvas, o: (f32, f32), f: f32, net: Net, ink: Color) {
     }
 }
 
-fn battery(c: &mut Canvas, o: (f32, f32), f: f32, level: u8, charging: bool, ink: Color) {
+pub fn battery(c: &mut Canvas, o: (f32, f32), f: f32, level: u8, charging: bool, ink: Color) {
     let r = Rect::new(o.0 - 11.5 * f, o.1 - 5.5 * f, 21.0 * f, 11.0 * f);
     c.outline(r, 3.2 * f, 1.2 * f, ink.alpha(0.5));
     c.rrect(Rect::new(r.right() + 1.0 * f, o.1 - 2.0 * f, 1.5 * f, 4.0 * f), 0.7 * f, ink.alpha(0.5));

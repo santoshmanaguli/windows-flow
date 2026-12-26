@@ -13,6 +13,12 @@ mod dock;
 #[cfg(windows)]
 mod finder;
 #[cfg(windows)]
+mod menu;
+#[cfg(windows)]
+mod panel;
+#[cfg(windows)]
+mod sheet;
+#[cfg(windows)]
 mod store;
 #[cfg(windows)]
 mod taskbar;

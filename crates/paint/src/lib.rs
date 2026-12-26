@@ -31,6 +31,21 @@ impl Color {
         let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t.clamp(0.0, 1.0) + 0.5) as u8;
         Self { r: m(self.r, other.r), g: m(self.g, other.g), b: m(self.b, other.b), a: m(self.a, other.a) }
     }
+    /// Brightness as the eye sees it, 0.0..=255.0.
+    pub fn luma(self) -> f32 {
+        self.r as f32 * 0.3 + self.g as f32 * 0.59 + self.b as f32 * 0.11
+    }
+    /// The nearest colour that white text (on `dark`) or black text can be read on.
+    pub fn legible(self, dark: bool) -> Self {
+        let l = self.luma();
+        if dark && l > 92.0 {
+            Self { a: self.a, ..Color::BLACK.mix(self, 92.0 / l) }
+        } else if !dark && l < 188.0 {
+            Self { a: self.a, ..self.mix(Color::WHITE, (188.0 - l) / (255.0 - l)) }
+        } else {
+            self
+        }
+    }
     pub fn premul(self) -> u32 {
         let a = self.a as u32;
         let m = |c: u8| (c as u32 * a + 127) / 255;
@@ -189,29 +204,33 @@ impl<'a> Canvas<'a> {
 
     /// A line of `width` just inside the edge of a rounded rectangle.
     pub fn outline(&mut self, r: Rect, radius: f32, width: f32, c: Color) {
-        let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
-        let d = move |x, y| (r.distance(radius, x, y) + width / 2.0).abs() - width / 2.0;
-        // Four strips; the middle of a big panel is never looked at.
-        let band = radius + width + 1.0;
-        if r.h <= 2.0 * band || r.w <= 2.0 * band {
-            return self.shape(r, c, d);
+        self.rim(r, radius, width, c, c);
+    }
+
+    /// An outline that changes from one colour at the top to another at the bottom.
+    pub fn rim(&mut self, r: Rect, radius: f32, width: f32, top: Color, bottom: Color) {
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
         }
-        let src = c.premul();
+        let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
+        let band = radius + width + 1.0;
         let (x0, y0, x1, y1) = self.clip(r.grow(1.0));
         let left = ((r.x + width + 1.0).ceil() as i32).clamp(x0, x1);
         let right = ((r.right() - width - 1.0).floor() as i32).clamp(left, x1);
         for y in y0..y1 {
             let cy = y as f32 + 0.5;
-            let middle = cy > r.y + band && cy < r.bottom() - band;
+            let src = top.mix(bottom, (cy - r.y) / r.h).premul();
             let row = self.row(y);
             let mut put = |x: i32| {
-                let k = (coverage(d(x as f32 + 0.5, cy)) * 256.0) as u32;
+                let edge = r.distance(radius, x as f32 + 0.5, cy);
+                let k = (coverage((edge + width / 2.0).abs() - width / 2.0) * 256.0) as u32;
                 if k > 0 {
                     let p = &mut row[x as usize];
                     *p = over(*p, scale(src, k));
                 }
             };
-            if middle {
+            // Between the corners only the two ends of a row can be on the line.
+            if cy > r.y + band && cy < r.bottom() - band {
                 (x0..left).chain(right..x1).for_each(&mut put);
             } else {
                 (x0..x1).for_each(&mut put);
@@ -458,6 +477,14 @@ mod tests {
             assert!(valid(&px));
         }
         paint(0, 0, |c| c.rrect(Rect::new(0.0, 0.0, 5.0, 5.0), 1.0, Color::WHITE));
+    }
+
+    #[test]
+    fn text_can_be_read_on_any_wallpaper() {
+        for hex in [0xffffff, 0, 0xffee00, 0x0000ff, 0x808080, 0xff0000] {
+            assert!(Color::rgb(hex).legible(true).luma() <= 94.0);
+            assert!(Color::rgb(hex).legible(false).luma() >= 186.0);
+        }
     }
 
     #[test]

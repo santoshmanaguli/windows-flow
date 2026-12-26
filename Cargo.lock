@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "taranga"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "taranga-core",
  "taranga-paint",
@@ -105,11 +105,11 @@ dependencies = [
 
 [[package]]
 name = "taranga-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "taranga-paint"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "toml"

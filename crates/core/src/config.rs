@@ -10,6 +10,8 @@ pub struct Config {
     pub auto_hide: bool,
     pub hide_taskbar: bool,
     pub menu_bar: bool,
+    /// Put icons of odd shapes on a plate, so that all look alike.
+    pub icon_plates: bool,
     pub clock_24h: bool,
     pub search_files: bool,
     /// None until the first run has filled the dock.
@@ -24,6 +26,7 @@ impl Default for Config {
             auto_hide: false,
             hide_taskbar: false,
             menu_bar: true,
+            icon_plates: true,
             clock_24h: false,
             search_files: true,
             pins: None,
@@ -56,6 +59,7 @@ impl Config {
                 "auto_hide" => c.auto_hide = flag(c.auto_hide),
                 "hide_taskbar" => c.hide_taskbar = flag(c.hide_taskbar),
                 "menu_bar" => c.menu_bar = flag(c.menu_bar),
+                "icon_plates" => c.icon_plates = flag(c.icon_plates),
                 "clock_24h" => c.clock_24h = flag(c.clock_24h),
                 "search_files" => c.search_files = flag(c.search_files),
                 "pins_set" => {
@@ -71,13 +75,14 @@ impl Config {
     pub fn write(&self) -> String {
         let mut s = format!(
             "# Taranga settings. Save the file, then restart Taranga.\n\
-             \n# Dock\nicon_size = {}\nmagnify = {}\nauto_hide = {}\n\
+             \n# Dock\nicon_size = {}\nmagnify = {}\nauto_hide = {}\nicon_plates = {}\n\
              \n# Windows taskbar: true hides it while Taranga runs\nhide_taskbar = {}\n\
              \n# Menu bar\nmenu_bar = {}\nclock_24h = {}\n\
              \n# Search file names in Desktop, Documents and Downloads\nsearch_files = {}\n",
             self.icon_size,
             self.magnify,
             self.auto_hide,
+            self.icon_plates,
             self.hide_taskbar,
             self.menu_bar,
             self.clock_24h,

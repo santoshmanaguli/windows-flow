@@ -32,6 +32,9 @@ and a slow frame causes no jump.
 **Magnification as an integral.** The dock is one line stretched around the pointer by a continuous function. Icons
 cannot overlap or shake, and the point under the pointer stays put.
 
+**Glass that stays readable.** The wallpaper is blurred and tinted, then its brightness is limited, so text can be read
+on any wallpaper without a heavy grey film over it.
+
 ## Parts
 
 | Where | What |
@@ -40,7 +43,8 @@ cannot overlap or shake, and the point under the pointer stays put.
 | `crates/paint` | shapes, glass, shadows, pictures. No Windows, no `unsafe` |
 | `crates/shell/app.rs` | start, main loop, wiring |
 | `dock.rs`, `bar.rs`, `finder.rs` | the three things people see |
-| `win.rs`, `text.rs` | see-through windows, event queue, menus, text |
+| `sheet.rs`, `menu.rs`, `panel.rs` | glass that opens and closes, menus, control centre |
+| `win.rs`, `text.rs` | see-through windows, event queue, text |
 | `apps.rs` | open windows, starting and closing programs |
 | `worker.rs` | everything slow |
 | `taskbar.rs` | hiding the taskbar, the guard, space at the screen edges |

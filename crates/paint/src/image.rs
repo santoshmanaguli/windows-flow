@@ -67,6 +67,13 @@ impl Image {
         Self { levels }
     }
 
+    /// Share of the square that the picture covers, 0.0..=1.0.
+    pub fn filled(&self) -> f32 {
+        let l = &self.levels[0];
+        let sum: u64 = l.px.iter().map(|p| (p >> 24) as u64).sum();
+        sum as f32 / (255.0 * l.px.len() as f32)
+    }
+
     /// Fix pictures whose colours were not multiplied by their opacity, and old ones
     /// that have no opacity at all.
     pub fn repair(px: &mut [u32]) {
@@ -111,20 +118,33 @@ impl Backdrop {
         Self { level: Level { w: 1, h: 1, px: vec![c.premul() | 0xff00_0000] }, sx: 0.0, sy: 0.0 }
     }
 
-    /// `px` is a small opaque copy of what is on a screen of `sw` by `sh` pixels.
-    pub fn new(w: i32, h: i32, mut px: Vec<u32>, sw: i32, sh: i32, tint: Color, vivid: f32) -> Self {
+    /// `px` is a small opaque copy of what is on a `screen` of that many pixels.
+    pub fn new(
+        w: i32,
+        h: i32,
+        mut px: Vec<u32>,
+        screen: (i32, i32),
+        tint: Color,
+        vivid: f32,
+        dark: bool,
+    ) -> Self {
         assert!(w > 0 && h > 0 && px.len() == (w * h) as usize);
         for _ in 0..3 {
             blur(&mut px, w as usize, h as usize, 3);
         }
         for p in &mut px {
-            let c = [16, 8, 0].map(|s| (*p >> s & 255) as f32);
-            let grey = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
-            let [r, g, b] = c.map(|v| (grey + (v - grey) * vivid).clamp(0.0, 255.0) as u8);
-            let t = tint.a as f32 / 255.0;
-            *p = Color { r, g, b, a: 255 }.mix(Color { a: 255, ..tint }, t).premul();
+            let c = Color::rgb(*p & 0xff_ffff);
+            let grey = c.luma();
+            let v = |v: u8| (grey + (v as f32 - grey) * vivid).clamp(0.0, 255.0) as u8;
+            let c = Color { r: v(c.r), g: v(c.g), b: v(c.b), a: 255 };
+            let c = c.mix(Color { a: 255, ..tint }, tint.a as f32 / 255.0);
+            *p = c.legible(dark).premul();
         }
-        Self { level: Level { w, h, px }, sx: w as f32 / sw.max(1) as f32, sy: h as f32 / sh.max(1) as f32 }
+        Self {
+            level: Level { w, h, px },
+            sx: w as f32 / screen.0.max(1) as f32,
+            sy: h as f32 / screen.1.max(1) as f32,
+        }
     }
 
     /// `n` pixels of the screen starting at `x`, `y`.
@@ -142,7 +162,13 @@ impl Backdrop {
         let (mut all, mut line) = (Vec::with_capacity((w * h) as usize), Vec::new());
         for row in y..y + h {
             self.line(x, row, w, &mut line);
-            all.extend_from_slice(&line);
+            // A touch of grain hides the steps between neighbouring shades.
+            all.extend(line.iter().enumerate().map(|(i, p)| {
+                let n = (i as u32).wrapping_mul(0x9e37_79b1) ^ (row as u32).wrapping_mul(0x85eb_ca6b);
+                let n = ((n ^ n >> 15).wrapping_mul(0x2c1b_3c6d) >> 29).min(4) as i32 - 2;
+                let v = |s: u32| ((p >> s & 255) as i32 + n).clamp(0, 255) as u32;
+                0xff00_0000 | v(16) << 16 | v(8) << 8 | v(0)
+            }));
         }
         all
     }
@@ -193,7 +219,7 @@ mod tests {
 
     #[test]
     fn backdrop_covers_the_screen_and_beyond() {
-        let b = Backdrop::new(4, 4, vec![0xff808080; 16], 1366, 768, Color::BLACK.alpha(0.0), 1.0);
+        let b = Backdrop::new(4, 4, vec![0xff808080; 16], (1366, 768), Color::BLACK.alpha(0.0), 1.0, true);
         let mut line = Vec::new();
         b.line(-50, 2000, 1500, &mut line);
         assert!(line.len() == 1500 && line.iter().all(|p| p >> 24 == 255));

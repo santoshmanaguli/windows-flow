@@ -23,6 +23,13 @@ use windows::{
 #[repr(usize)]
 pub enum Act {
     Search = 1,
+    /// Open the menu behind the wave.
+    Menu,
+    /// Open the control centre.
+    Controls,
+    /// Switch Windows between light and dark.
+    Dark,
+    Plates,
     AutoHide,
     Magnify,
     HideTaskbar,
@@ -37,8 +44,12 @@ pub enum Act {
 }
 
 impl Act {
-    pub const ALL: [Act; 12] = [
+    pub const ALL: [Act; 16] = [
         Act::Search,
+        Act::Menu,
+        Act::Controls,
+        Act::Dark,
+        Act::Plates,
         Act::AutoHide,
         Act::Magnify,
         Act::HideTaskbar,
@@ -55,6 +66,9 @@ impl Act {
         Act::ALL.into_iter().find(|a| *a as usize == id)
     }
 }
+
+/// Empty border around an icon plate, as a share of the icon.
+pub const PLATE_GAP: f32 = 0.055;
 
 pub struct Cx {
     pub cfg: Config,
@@ -141,13 +155,18 @@ impl Cx {
             Color::rgb(0x1b1c20)
         }
     }
-    /// The hairline that gives glass its edge.
-    pub fn rim(&self) -> Color {
-        if self.dark {
-            Color::WHITE.alpha(0.16)
-        } else {
-            Color::WHITE.alpha(0.55)
-        }
+    /// A sheet of glass: shadow, blurred wallpaper, a sheen from above, a bright edge
+    /// that catches the light at the top, and a dark hairline that sets it off.
+    pub fn plate(&self, c: &mut Canvas, r: Rect, round: f32, strip: &[u32], shadow: f32) {
+        let f = self.scale;
+        let line = 1.0f32.max(0.8 * f);
+        c.shadow(r, round, shadow, shadow * 0.32, Color::BLACK.alpha(if self.dark { 0.42 } else { 0.24 }));
+        c.outline(r.grow(line), round + line, line, Color::BLACK.alpha(if self.dark { 0.38 } else { 0.13 }));
+        c.glass(r, round, strip);
+        let sheen = if self.dark { 0.10 } else { 0.30 };
+        c.gradient(r, round, Color::WHITE.alpha(sheen), Color::WHITE.alpha(0.0));
+        let (top, bottom) = if self.dark { (0.42, 0.10) } else { (0.95, 0.35) };
+        c.rim(r, round, line, Color::WHITE.alpha(top), Color::WHITE.alpha(bottom));
     }
 
     /// The icon if it is here; otherwise it is on its way.
@@ -157,12 +176,15 @@ impl Cx {
         }
         let most = self.cfg.icon_size * self.cfg.magnify * self.scale;
         let size = (most.clamp(48.0, 256.0) as u32).next_power_of_two() as i32;
-        self.workers.icon(target, size);
+        self.workers.icon(target, size, self.cfg.icon_plates);
         self.icons.insert(target.to_string(), None);
         None
     }
     pub fn icon_ready(&mut self, target: String, img: Option<Image>) {
         self.icons.insert(target, img.map(Rc::new));
+    }
+    pub fn forget_icons(&mut self) {
+        self.icons.clear();
     }
     pub fn keep_icons(&mut self, wanted: impl Fn(&str) -> bool) {
         self.icons.retain(|k, _| wanted(k));
@@ -176,7 +198,7 @@ impl Cx {
         let hue = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
         let tones = [0x5b7fd6, 0x4c9f8a, 0xc0785a, 0x9a6fc4, 0xb8577f, 0x6f8a4a];
         let tone = Color::rgb(tones[hue as usize % tones.len()]);
-        let t = r.grow(-r.w * 0.06);
+        let t = r.grow(-r.w * PLATE_GAP);
         c.gradient(t, t.w * 0.23, tone.mix(Color::WHITE, 0.18).alpha(opacity), tone.alpha(opacity));
         let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
         let m = self.text.get(&letter, r.h * 0.5, true, r.w);

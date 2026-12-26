@@ -321,12 +321,10 @@ impl Finder {
         let list = if rows > 0.01 { rows * ROW + 12.0 * rows.min(1.0) } else { 0.0 };
         let r = Rect::new(EDGE * f, EDGE * f, WIDTH * f, (FIELD + list) * f);
         let ink = cx.ink();
-        let round = 18.0 * f;
+        let round = 20.0 * f;
         let mut c = self.surf.canvas();
         c.clear();
-        c.shadow(r, round, 28.0 * f, 9.0 * f, Color::BLACK.alpha(if cx.dark { 0.5 } else { 0.3 }));
-        c.glass(r, round, &self.strip);
-        c.outline(r, round, 1.0f32.max(0.8 * f), cx.rim());
+        cx.plate(&mut c, r, round, &self.strip, 28.0 * f);
 
         let mid = r.y + FIELD * f / 2.0;
         let o = (r.x + 28.0 * f, mid);
