@@ -81,6 +81,7 @@ function Bright($x, $y) {
   $b = New-Object System.Drawing.Bitmap 1, 1; $g = [System.Drawing.Graphics]::FromImage($b)
   $g.CopyFromScreen($x, $y, 0, 0, $b.Size); $g.Dispose(); $c = $b.GetPixel(0, 0).GetBrightness(); $b.Dispose(); $c
 }
+function Title { $t = New-Object System.Text.StringBuilder 200; [U]::GetWindowText([U]::GetForegroundWindow(), $t, 200) | Out-Null; "'$t'" }
 function Animation { $a = [int[]](8, 0); [U]::SystemParametersInfo(0x48, 8, $a, 0) | Out-Null; $a[1] }
 
 Say "$((Get-CimInstance Win32_OperatingSystem).Caption), session $((Get-Process -Id $PID).SessionId), screen $([System.Windows.Forms.SystemInformation]::VirtualScreen.Size)"
