@@ -131,3 +131,4 @@ Start-Sleep 3
 Check "after a kill the taskbar is there" ([U]::IsWindowVisible($bar))
 Check "after a kill Windows has its animation" ((Animation) -eq 1)
 # 1
+# 2
