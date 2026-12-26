@@ -39,7 +39,7 @@ back by us or the guard.
 
 `update.rs` asks for the newest release of the repository that built this copy; the workflow bakes the address and the
 version in. The file must match the SHA-256 GitHub names. A running program cannot be overwritten but can be renamed, so
-the old one steps aside as `taranga-previous.exe`. The new copy is started with `--after <process>` and waits for the old
+the old one steps aside as `windows-flow-previous.exe`. The new copy is started with `--after <process>` and waits for the old
 one to give back the taskbar and end. No version is installed twice, so a mislabelled release cannot cause a loop.
 
 ## What wakes us
@@ -59,7 +59,7 @@ Explorer.
 comes from missed frames and waiting on slow calls, not from the last few percent of instruction speed.
 
 **Our own painter, not Direct2D.** The dock is a small picture. Painting it on the processor takes a few milliseconds
-at most (`cargo run --release -p taranga-paint --example bench`), needs no graphics memory, works the same on every
+at most (`cargo run --release -p flow-paint --example bench`), needs no graphics memory, works the same on every
 driver, and can be tested anywhere. Windows still composites the result on the GPU. If larger surfaces come (an
 overview of all windows), those should use DirectComposition.
 

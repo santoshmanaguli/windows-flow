@@ -9,8 +9,8 @@
 //! switched off while we run, for this session only, and given back like the taskbar.
 
 use crate::{apps, store, taskbar, win::Surface};
+use flow_core::genie::{next_count, opacity, rows, Area, FIRST};
 use std::{collections::HashMap, time::Instant};
-use taranga_core::genie::{next_count, opacity, rows, Area, FIRST};
 use windows::{
     core::w,
     Win32::{
@@ -152,11 +152,15 @@ impl Genie {
 
 impl Run {
     fn new(h: HWND, place: RECT, icon: RECT, opening: bool, count: usize) -> Option<Self> {
-        let mut surf = Surface::new(w!("Taranga Window"), false).ok()?;
+        let mut surf = Surface::new(w!("Windows Flow Window"), false).ok()?;
         let (w, high) = (place.right - place.left, place.bottom - place.top);
         let first = unsafe { DwmRegisterThumbnail(surf.hwnd, h) }.ok()?;
         let mut pictures = vec![first];
         let source = unsafe { DwmQueryThumbnailSourceSize(first) }.unwrap_or_default();
+        store::write(
+            "genie-last.txt",
+            &format!("opening {opening}, picture {}x{}, window {w}x{high}\n", source.cx, source.cy),
+        );
         // A window that was minimised before anyone looked has no picture of its inside.
         let good = source.cx * 2 > w && source.cy * 2 > high && w > 0 && high > 0;
         let begin = Instant::now();
@@ -288,7 +292,7 @@ fn known_count() -> usize {
     match known {
         // Too slow last time, but perhaps only because of something else. Try the smallest again.
         Some(..=1) => 16,
-        Some(n) => n.min(taranga_core::genie::MOST),
+        Some(n) => n.min(flow_core::genie::MOST),
         None => FIRST,
     }
 }

@@ -7,11 +7,11 @@ use crate::{
     sheet::Sheet,
     update::{self, VERSION},
 };
-use taranga_core::{
+use flow_core::{
     config::{ICON_MAX, ICON_MIN},
     motion::Spring,
 };
-use taranga_paint::{Canvas, Color, Rect};
+use flow_paint::{Canvas, Color, Rect};
 use windows::{
     core::{w, Result},
     Win32::UI::Input::KeyboardAndMouse::*,
@@ -83,7 +83,7 @@ pub struct Settings {
 impl Settings {
     pub fn new() -> Result<Self> {
         Ok(Self {
-            sheet: Sheet::new(w!("Taranga Settings"), Material::Thick)?,
+            sheet: Sheet::new(w!("Windows Flow Settings"), Material::Thick)?,
             tab: Tab::Dock,
             hot: None,
             held: None,
@@ -179,7 +179,7 @@ impl Settings {
                 ),
                 switch(
                     "Hide Windows taskbar",
-                    "It returns when Taranga ends",
+                    "It returns when Windows Flow ends",
                     Act::HideTaskbar,
                     c.hide_taskbar,
                 ),
@@ -214,7 +214,7 @@ impl Settings {
                     last.push((Act::CheckUpdate, "Check for Updates"));
                 }
                 all.push(Row {
-                    label: "Taranga",
+                    label: "Windows Flow",
                     note: format!("Version {VERSION}"),
                     control: Control::Buttons(last),
                 });

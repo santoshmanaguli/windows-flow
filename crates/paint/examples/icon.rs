@@ -1,5 +1,5 @@
-//! Draws the program icon: `cargo run -p taranga-paint --example icon -- crates/shell/taranga.ico`
-use taranga_paint::*;
+//! Draws the program icon: `cargo run -p flow-paint --example icon -- crates/shell/windows-flow.ico`
+use flow_paint::*;
 
 fn main() -> std::io::Result<()> {
     let path = std::env::args().nth(1).expect("where to write the .ico");

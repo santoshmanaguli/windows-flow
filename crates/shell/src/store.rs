@@ -1,10 +1,15 @@
-//! Our files, all in %APPDATA%\Taranga.
+//! Our files, all in %APPDATA%\Windows Flow.
 
+use flow_core::config::Config;
 use std::{fs, path::PathBuf};
-use taranga_core::config::Config;
 
 pub fn path(name: &str) -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("APPDATA")?).join("Taranga");
+    let all = PathBuf::from(std::env::var_os("APPDATA")?);
+    let dir = all.join("Windows Flow");
+    if !dir.exists() {
+        // The name until version 0.7. Settings move along.
+        let _ = fs::rename(all.join("Taranga"), &dir);
+    }
     fs::create_dir_all(&dir).ok()?;
     Some(dir.join(name))
 }

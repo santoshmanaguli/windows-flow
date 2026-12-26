@@ -6,8 +6,8 @@ use crate::{
     sheet::Sheet,
     worker::Net,
 };
-use taranga_core::motion::Spring;
-use taranga_paint::{Color, Rect};
+use flow_core::motion::Spring;
+use flow_paint::{Color, Rect};
 use windows::{
     core::{w, Result},
     Win32::UI::Input::KeyboardAndMouse::*,
@@ -92,7 +92,7 @@ pub struct Menu {
 impl Menu {
     pub fn new() -> Result<Self> {
         Ok(Self {
-            sheet: Sheet::new(w!("Taranga Menu"), Material::Thick)?,
+            sheet: Sheet::new(w!("Windows Flow Menu"), Material::Thick)?,
             list: Vec::new(),
             at: At { x: 0, y: 0, upward: false, centred: false },
             hot: None,

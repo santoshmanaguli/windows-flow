@@ -1,6 +1,6 @@
 # Code of conduct
 
-Taranga is made by people of every level, background, faith, gender and country. Be kind to them.
+Windows Flow is made by people of every level, background, faith, gender and country. Be kind to them.
 
 **Please**
 

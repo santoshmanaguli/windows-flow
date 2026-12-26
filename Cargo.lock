@@ -25,6 +25,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "flow-core"
+version = "0.8.0"
+
+[[package]]
+name = "flow-paint"
+version = "0.8.0"
+dependencies = [
+ "ab_glyph",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -119,27 +130,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "taranga"
-version = "0.7.0"
-dependencies = [
- "taranga-core",
- "taranga-paint",
- "windows",
- "winresource",
-]
-
-[[package]]
-name = "taranga-core"
-version = "0.7.0"
-
-[[package]]
-name = "taranga-paint"
-version = "0.7.0"
-dependencies = [
- "ab_glyph",
-]
-
-[[package]]
 name = "toml"
 version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -228,6 +218,16 @@ dependencies = [
  "windows-link",
  "windows-result",
  "windows-strings",
+]
+
+[[package]]
+name = "windows-flow"
+version = "0.8.0"
+dependencies = [
+ "flow-core",
+ "flow-paint",
+ "windows",
+ "winresource",
 ]
 
 [[package]]

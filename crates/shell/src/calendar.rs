@@ -6,8 +6,8 @@ use crate::{
     sheet::Sheet,
     win::from_wide,
 };
-use taranga_core::cal;
-use taranga_paint::{Color, Rect};
+use flow_core::cal;
+use flow_paint::{Color, Rect};
 use windows::{
     core::{w, Result, PCWSTR},
     Win32::{
@@ -45,7 +45,7 @@ pub struct Calendar {
 impl Calendar {
     pub fn new() -> Result<Self> {
         Ok(Self {
-            sheet: Sheet::new(w!("Taranga Calendar"), Material::Thick)?,
+            sheet: Sheet::new(w!("Windows Flow Calendar"), Material::Thick)?,
             month: (2026, 1),
             first: 0,
             hot: None,

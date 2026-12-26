@@ -5,9 +5,9 @@ use crate::{
     cx::{Cx, Material},
     win::Surface,
 };
+use flow_core::motion::Spring;
+use flow_paint::{Canvas, Rect};
 use std::time::Instant;
-use taranga_core::motion::Spring;
-use taranga_paint::{Canvas, Rect};
 use windows::{
     core::{Result, PCWSTR},
     Win32::UI::{Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::SetForegroundWindow},

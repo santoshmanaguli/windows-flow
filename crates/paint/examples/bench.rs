@@ -1,6 +1,6 @@
 //! Time to paint one dock frame while magnified: 18 icons, 125% scaling.
+use flow_paint::*;
 use std::time::Instant;
-use taranga_paint::*;
 
 fn main() {
     let (w, h) = (1700, 230);

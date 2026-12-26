@@ -18,12 +18,12 @@ use crate::{
     win::{self, wide, Event, CLASS, WM_ASK_QUIT},
     worker::{News, Sound, Workers},
 };
+use flow_core::config::{Config, ICON_MAX, ICON_MIN};
 use std::{
     ffi::c_void,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
     time::{Duration, Instant},
 };
-use taranga_core::config::{Config, ICON_MAX, ICON_MIN};
 use windows::{
     core::{w, Result, PCWSTR},
     Win32::{
@@ -52,14 +52,14 @@ const QUIET: usize = 8;
 const UPDATE_EVERY: u32 = 3 * 60 * 60 * 1000;
 const HOTKEY: i32 = 1;
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const NAME: PCWSTR = w!("Taranga");
+const NAME: PCWSTR = w!("Windows Flow");
 
-const HELP: &str = "Taranga: a dock, menu bar and search for Windows
+const HELP: &str = "Windows Flow: a dock, menu bar and search for Windows
 
-  taranga              start
-  taranga --quit       end the running copy
-  taranga --restore    show the Windows taskbar again, whatever happened
-  taranga --version    print the version
+  windows-flow              start
+  windows-flow --quit       end the running copy
+  windows-flow --restore    show the Windows taskbar again, whatever happened
+  windows-flow --version    print the version
 ";
 
 pub fn main() {
@@ -75,16 +75,17 @@ pub fn main() {
             taskbar::restore();
             return taskbar::show();
         }
-        ["--version"] => return say(&format!("Taranga {VERSION}\n")),
+        ["--version"] => return say(&format!("Windows Flow {VERSION}\n")),
         _ => return say(HELP),
     }
     update::home();
+    end_old_name();
     std::panic::set_hook(Box::new(|info| {
-        store::write("crash.txt", &format!("Taranga {}\n{info}\n", VERSION));
+        store::write("crash.txt", &format!("Windows Flow {}\n{info}\n", VERSION));
     }));
     unsafe {
         // One copy at a time. The handle stays open until we end.
-        let one = CreateMutexW(None, false, w!("Local\\TarangaIsRunning"));
+        let one = CreateMutexW(None, false, w!("Local\\WindowsFlowIsRunning"));
         if one.is_err() || GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
@@ -108,9 +109,31 @@ fn say(text: &str) {
     print!("{text}");
 }
 
+/// Until version 0.7 this program was called Taranga. End such a copy, and take over its
+/// place among the programs that start at login.
+fn end_old_name() {
+    unsafe {
+        let class = w!("TarangaWindow");
+        if let Ok(h) = FindWindowW(class, w!("Taranga Dock")) {
+            let _ = PostMessageW(Some(h), WM_ASK_QUIT, WPARAM(0), LPARAM(0));
+            for _ in 0..50 {
+                if FindWindowW(class, w!("Taranga Dock")).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // Its guard ends a moment later.
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        if RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("Taranga")).is_ok() {
+            login(Some(true));
+        }
+    }
+}
+
 fn ask_quit() {
     unsafe {
-        if let Ok(h) = FindWindowW(CLASS, w!("Taranga Dock")) {
+        if let Ok(h) = FindWindowW(CLASS, w!("Windows Flow Dock")) {
             let _ = PostMessageW(Some(h), WM_ASK_QUIT, WPARAM(0), LPARAM(0));
         }
     }
@@ -1073,7 +1096,7 @@ impl App {
 
 fn about() {
     tell(format!(
-        "Taranga {VERSION}\n\nA dock, menu bar and search for Windows.\nFree and open source under the GPL, version 3.\n\
+        "Windows Flow {VERSION}\n\nA dock, menu bar and search for Windows.\nFree and open source under the GPL, version 3.\n\
          Text is set in Inter, under the SIL Open Font License."
     ));
 }
@@ -1083,7 +1106,7 @@ fn tell(text: String) {
     std::thread::spawn(move || {
         let text = wide(&text);
         unsafe {
-            MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Taranga"), MB_OK | MB_SETFOREGROUND);
+            MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Windows Flow"), MB_OK | MB_SETFOREGROUND);
         }
     });
 }

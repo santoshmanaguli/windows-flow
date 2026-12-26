@@ -1,11 +1,11 @@
-# Contributing to Taranga
+# Contributing to Windows Flow
 
 Everyone is welcome: bug reports, ideas, words, pictures and code all count. This page is all the rules there are.
 
 ## Reporting a problem
 
 Look through the [issues](../../issues) first, then open a new one with the form. Say your Windows version (`winver`),
-display scaling, and add `%APPDATA%\Taranga\crash.txt` if there is one. For a security problem, do **not** open an
+display scaling, and add `%APPDATA%\Windows Flow\crash.txt` if there is one. For a security problem, do **not** open an
 issue; see [SECURITY.md](SECURITY.md).
 
 ## Suggesting something
@@ -57,7 +57,7 @@ special care.
 
 ## Licence
 
-Taranga is under the [GPL, version 3 or later](LICENSE). By sending a change you agree that it is published under the
+Windows Flow is under the [GPL, version 3 or later](LICENSE). By sending a change you agree that it is published under the
 same licence, and you confirm that you wrote it or have the right to send it. You keep your copyright, and there is
 nothing to sign.
 

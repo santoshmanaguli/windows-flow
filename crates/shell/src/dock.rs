@@ -7,12 +7,12 @@ use crate::{
     taskbar::Edge,
     win::{self, from_wide, Event, Surface},
 };
-use taranga_core::{
+use flow_core::{
     config::{ICON_MAX, ICON_MIN},
     dock::{self, Slot, Wave},
     motion::{hop, Spring},
 };
-use taranga_paint::{Color, Rect};
+use flow_paint::{Color, Rect};
 use windows::{
     core::{w, Result, PCWSTR},
     Win32::{
@@ -107,7 +107,7 @@ pub struct Dock {
 
 impl Dock {
     pub fn new() -> Result<Self> {
-        let surf = Surface::new(w!("Taranga Dock"), false)?;
+        let surf = Surface::new(w!("Windows Flow Dock"), false)?;
         Ok(Self {
             edge: Edge::new(surf.hwnd, false),
             surf,
@@ -607,8 +607,8 @@ impl Dock {
                 .line()
                 .add(Act::HideTaskbar as usize, "Hide Windows Taskbar", c.hide_taskbar)
                 .line()
-                .add(Act::Settings as usize, "Taranga Settings\u{2026}", false)
-                .add(Act::Quit as usize, "Quit Taranga", false);
+                .add(Act::Settings as usize, "Windows Flow Settings\u{2026}", false)
+                .add(Act::Quit as usize, "Quit Windows Flow", false);
             return (list, at);
         };
         let i = &self.items[n];

@@ -1,8 +1,8 @@
-//! The symbols of the bar, the control centre and search. All drawn for Taranga.
+//! The symbols of the bar, the control centre and search. All drawn for Windows Flow.
 
 use crate::worker::Net;
+use flow_paint::{Canvas, Color, Rect};
 use std::f32::consts::{FRAC_PI_2, PI};
-use taranga_paint::{Canvas, Color, Rect};
 
 type P = (f32, f32);
 

@@ -4,12 +4,12 @@
 //! and acts, so code never runs in the middle of other code, even while a menu or a
 //! message box is open.
 
+use flow_paint::Canvas;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     ffi::c_void,
 };
-use taranga_paint::Canvas;
 use windows::{
     core::{w, Result, PCWSTR},
     Win32::{
@@ -26,7 +26,7 @@ use windows::{
     },
 };
 
-pub const CLASS: PCWSTR = w!("TarangaWindow");
+pub const CLASS: PCWSTR = w!("WindowsFlowWindow");
 /// A worker thread has news.
 pub const WM_WAKE: u32 = WM_APP + 1;
 /// The system has news about space at the screen edges.

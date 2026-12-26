@@ -191,26 +191,29 @@ mod tests {
             r#"{{"id": 12, "tag_name": "v0.5.17", "draft": false, "author": {{"login": "x", "n": [1, -2.5e3, null]}},{extra}
             "body": "Say \"tag_name\": \"v9.9.9\" \u0041 }}] \\",
             "assets": [{{"name": "notes.txt", "digest": null}},
-              {{"name": "taranga.exe", "digest": "{digest}", "browser_download_url": "https://github.com/a/b/taranga.exe"}}]}}"#
+              {{"name": "windows-flow.exe", "digest": "{digest}", "browser_download_url": "https://github.com/a/b/windows-flow.exe"}}]}}"#
         )
     }
 
     #[test]
     fn finds_the_program_and_is_not_fooled_by_the_notes() {
-        let r = read(&answer("", &format!("sha256:{SUM}")), "taranga.exe").unwrap();
+        let r = read(&answer("", &format!("sha256:{SUM}")), "windows-flow.exe").unwrap();
         assert_eq!(r.version, "0.5.17");
         assert_eq!(r.sha256, SUM.to_lowercase());
-        assert!(r.url.ends_with("taranga.exe"));
+        assert!(r.url.ends_with("windows-flow.exe"));
     }
 
     #[test]
     fn refuses_what_it_cannot_check() {
-        assert_eq!(read(&answer("", "md5:abc"), "taranga.exe"), None);
-        assert_eq!(read(&answer("", "sha256:123"), "taranga.exe"), None);
-        assert_eq!(read(&answer(r#""prerelease": true,"#, &format!("sha256:{SUM}")), "taranga.exe"), None);
+        assert_eq!(read(&answer("", "md5:abc"), "windows-flow.exe"), None);
+        assert_eq!(read(&answer("", "sha256:123"), "windows-flow.exe"), None);
+        assert_eq!(
+            read(&answer(r#""prerelease": true,"#, &format!("sha256:{SUM}")), "windows-flow.exe"),
+            None
+        );
         assert_eq!(read(&answer("", &format!("sha256:{SUM}")), "other.exe"), None);
         for t in ["", "{", "[]", "null", r#"{"message": "Not Found"}"#, &"[".repeat(9999), r#"{"a": "\u12"#] {
-            assert_eq!(read(t, "taranga.exe"), None);
+            assert_eq!(read(t, "windows-flow.exe"), None);
         }
     }
 

@@ -5,9 +5,9 @@ use crate::{
     text::Text,
     worker::{Glass, Glasses, Workers, PICTURE},
 };
+use flow_core::config::Config;
+use flow_paint::{Backdrop, Canvas, Color, Image, Rect};
 use std::{collections::HashMap, rc::Rc};
-use taranga_core::config::Config;
-use taranga_paint::{Backdrop, Canvas, Color, Image, Rect};
 use windows::{
     core::{w, BOOL},
     Win32::{

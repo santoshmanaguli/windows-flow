@@ -1,10 +1,10 @@
 <p align="center"><img src="docs/icon.png" width="96" alt=""></p>
-<h1 align="center">Taranga</h1>
+<h1 align="center">Windows Flow</h1>
 <p align="center">A macOS-style dock, menu bar and search for Windows 10 and 11. Small, quick, open source.</p>
 
 ![Dock, menu bar and control centre](docs/desktop.png)
 
-*Taraṅga* (तरङ्ग) is Sanskrit for *wave*: the shape the dock takes under the pointer.
+Windows Flow is an independent project. It is not made, endorsed or sponsored by Microsoft or Apple.
 
 > **State: 0.7, early.** Developed under Wine and tried on Windows 11; reports are welcome.
 > The pictures here come from Wine, with sample values for battery, network, music, brightness and volume.
@@ -33,42 +33,42 @@
 
 ## Start
 
-Download `taranga.exe` from the releases, or build it, and run it. No installation, no administrator rights.
+Download `windows-flow.exe` from the releases, or build it, and run it. No installation, no administrator rights.
 
 It runs **beside** the Windows taskbar. While it runs, Windows' own minimise animation is off; it comes back when
-Taranga ends. To hide the taskbar, click the wave at the top left and turn on
-*Hide Windows taskbar* in the settings. A small guard process brings it back if Taranga ends for any reason. If you ever need to
+Windows Flow ends. To hide the taskbar, click the wave at the top left and turn on
+*Hide Windows taskbar* in the settings. A small guard process brings it back if Windows Flow ends for any reason. If you ever need to
 do that by hand:
 
 ```
-taranga --restore
+windows-flow --restore
 ```
 
-To remove Taranga: switch *Open at login* off if you used it, quit, then delete the file and `%APPDATA%\Taranga`.
+To remove Windows Flow: switch *Open at login* off if you used it, quit, then delete the file and `%APPDATA%\Windows Flow`.
 
 ## Updates
 
 Copies from the releases page look for a new version every three hours, check it, put it in place, and change to it when
 you have been away for a minute and a half. Or choose *Check for Updates*
 behind the wave, which changes to it at once. The version before stays next to
-the program as `taranga-previous.exe`; to go back, switch *Update automatically* off and swap the two names. Copies you build
+the program as `windows-flow-previous.exe`; to go back, switch *Update automatically* off and swap the two names. Copies you build
 yourself do not update.
 
 The program is not signed, so Windows SmartScreen may warn. On a work computer, ask your IT department first.
 
 ## How it sits on Windows
 
-Taranga is a layer on top. It draws its own dock, bar, menus and panels, and does not patch the Windows theme or any
+Windows Flow is a layer on top. It draws its own dock, bar, menus and panels, and does not patch the Windows theme or any
 system file. Title bars, Explorer and Settings keep the look Windows gives them. The *Dark mode* switch is the one from
 Windows Settings and affects all programs.
 
 ## Settings
 
-Click the wave, then *Taranga Settings…*, or right-click the line in the dock. Changes take effect at once.
+Click the wave, then *Windows Flow Settings…*, or right-click the line in the dock. Changes take effect at once.
 
 ![Settings](docs/settings.png)
 
-They are kept in `%APPDATA%\Taranga\config.txt`, which you may also edit by hand.
+They are kept in `%APPDATA%\Windows Flow\config.txt`, which you may also edit by hand.
 
 ## Build
 
@@ -79,7 +79,7 @@ cargo test --workspace
 cargo build --release
 ```
 
-The program is `target\release\taranga.exe`.
+The program is `target\release\windows-flow.exe`.
 
 ## Not there yet
 
@@ -92,7 +92,7 @@ The program is `target\release\taranga.exe`.
 
 ## Privacy
 
-No telemetry, no account. Taranga itself uses the network for one thing: asking GitHub for a new version, which tells
+No telemetry, no account. Windows Flow itself uses the network for one thing: asking GitHub for a new version, which tells
 GitHub your IP address as any visit does. *Update automatically* in the settings turns it off. Search reads file *names*, never
 contents, and keeps them in memory. Choosing "Search the web" opens Google in your browser.
 
@@ -107,6 +107,6 @@ Reports, ideas and code are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the 
 All dependencies are open source (MIT or Apache-2.0). Text is set in
 [Inter](https://github.com/rsms/inter), under the [SIL Open Font License](crates/shell/font/OFL.txt).
 
-Inspired by [Smooth](https://github.com/fursonek/smooth), a more complete shell for Windows 11. Taranga shares no code
-with it. Layout and proportions follow macOS 27; all symbols and the logo are drawn for Taranga, and no Apple
+Inspired by [Smooth](https://github.com/fursonek/smooth), a more complete shell for Windows 11. Windows Flow shares no code
+with it. Layout and proportions follow macOS 27; all symbols and the logo are drawn for Windows Flow, and no Apple
 artwork or fonts are used. Not affiliated with Apple or Microsoft.

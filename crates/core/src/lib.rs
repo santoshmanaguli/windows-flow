@@ -1,4 +1,4 @@
-//! Everything in Taranga that can be reasoned about without Windows.
+//! Everything in Windows Flow that can be reasoned about without Windows.
 //! This crate has no dependencies and no `unsafe`; its tests run on any system.
 #![forbid(unsafe_code)]
 

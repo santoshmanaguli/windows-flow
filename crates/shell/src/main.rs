@@ -48,5 +48,5 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Taranga runs on Windows. The crates `core` and `paint` build and test anywhere.");
+    eprintln!("Windows Flow runs on Windows. The crates `core` and `paint` build and test anywhere.");
 }

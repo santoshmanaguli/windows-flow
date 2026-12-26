@@ -9,8 +9,8 @@ use crate::{
     sheet::Sheet,
     worker::{Media, Net, Sound, Status},
 };
-use taranga_core::motion::Spring;
-use taranga_paint::{Canvas, Color, Rect};
+use flow_core::motion::Spring;
+use flow_paint::{Canvas, Color, Rect};
 use windows::{
     core::{w, Result},
     Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE},
@@ -79,7 +79,7 @@ impl Panel {
     pub fn new() -> Result<Self> {
         let level = Spring::new(0.0, 0.16, 1.0);
         Ok(Self {
-            sheet: Sheet::new(w!("Taranga Control Centre"), Material::Dim)?,
+            sheet: Sheet::new(w!("Windows Flow Control Centre"), Material::Dim)?,
             status: Status::default(),
             media: Media::default(),
             display: None,

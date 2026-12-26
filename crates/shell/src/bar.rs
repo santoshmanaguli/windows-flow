@@ -11,8 +11,8 @@ use crate::{
     win::{from_wide, Surface},
     worker::{Sound, Status},
 };
-use taranga_core::motion::Spring;
-use taranga_paint::{logo, Color, Rect};
+use flow_core::motion::Spring;
+use flow_paint::{logo, Color, Rect};
 use windows::{
     core::{w, Result},
     Win32::{
@@ -77,7 +77,7 @@ pub struct Bar {
 
 impl Bar {
     pub fn new() -> Result<Self> {
-        let surf = Surface::new(w!("Taranga Menu Bar"), false)?;
+        let surf = Surface::new(w!("Windows Flow Menu Bar"), false)?;
         Ok(Self {
             edge: Edge::new(surf.hwnd, true),
             surf,
@@ -386,16 +386,16 @@ impl Bar {
                     .act(Act::BatterySettings, "Battery Settings\u{2026}")
             }
             _ => match &self.updated {
-                Some(v) => {
-                    l.act(Act::About, "About Taranga").act(Act::FinishUpdate, &format!("Restart to Use {v}"))
-                }
+                Some(v) => l
+                    .act(Act::About, "About Windows Flow")
+                    .act(Act::FinishUpdate, &format!("Restart to Use {v}")),
                 None if update::possible() => {
-                    l.act(Act::About, "About Taranga").act(Act::CheckUpdate, "Check for Updates")
+                    l.act(Act::About, "About Windows Flow").act(Act::CheckUpdate, "Check for Updates")
                 }
-                None => l.act(Act::About, "About Taranga"),
+                None => l.act(Act::About, "About Windows Flow"),
             }
             .line()
-            .act(Act::Settings, "Taranga Settings\u{2026}")
+            .act(Act::Settings, "Windows Flow Settings\u{2026}")
             .act(Act::SystemSettings, "Windows Settings\u{2026}")
             .line()
             .act(Act::Sleep, "Sleep")
@@ -405,7 +405,7 @@ impl Bar {
             .act(Act::Lock, "Lock Screen")
             .hint("Win+L")
             .line()
-            .act(Act::Quit, "Quit Taranga"),
+            .act(Act::Quit, "Quit Windows Flow"),
         };
         let x = self.parts.iter().find(|p| p.0 == part).map_or(0.0, |p| p.1.x);
         let y = self.pos.1 + self.surf.h + (2.0 * cx.scale) as i32;

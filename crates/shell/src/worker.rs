@@ -7,12 +7,12 @@ use crate::{
     wifi,
     win::{wide, WM_WAKE},
 };
+use flow_paint::{Backdrop, Color, Image};
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::*,
     time::Duration,
 };
-use taranga_paint::{Backdrop, Color, Image};
 use windows::{
     core::{w, Result, GUID, PCWSTR},
     Media::Control::{

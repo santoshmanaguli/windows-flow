@@ -2,14 +2,14 @@
 //!
 //! Only copies built by the repository's own workflow know where to look; one built at
 //! home never asks. A new version is used only if its SHA-256 is the one GitHub names. It
-//! takes the place of the old program, which stays next to it as `taranga-previous.exe`.
+//! takes the place of the old program, which stays next to it as `windows-flow-previous.exe`.
 
 use crate::{
     store,
     win::{wide, wide_path},
 };
+use flow_core::release::{self, Release};
 use std::path::{Path, PathBuf};
-use taranga_core::release::{self, Release};
 use windows::{
     core::{w, Error, Result, PCWSTR},
     Win32::{
@@ -22,13 +22,13 @@ use windows::{
 };
 
 /// The version of this copy: numbered by the workflow, or as in Cargo.toml.
-pub const VERSION: &str = match option_env!("TARANGA_VERSION") {
+pub const VERSION: &str = match option_env!("FLOW_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
 };
 /// Address that tells of the newest release.
-const FEED: Option<&str> = option_env!("TARANGA_FEED");
-const FILE: &str = "taranga.exe";
+const FEED: Option<&str> = option_env!("FLOW_FEED");
+const FILE: &str = "windows-flow.exe";
 /// The last version that was put in place, so that none is ever installed twice.
 const NOTE: &str = "updated-to";
 const MOST: usize = 64 << 20;
@@ -74,8 +74,8 @@ fn rename(from: &Path, to: &Path) -> bool {
 /// A running program cannot be overwritten, but it can be renamed.
 fn swap(program: &[u8], new: &Release) -> Option<String> {
     let me = home();
-    let fresh = me.with_file_name("taranga-new.exe");
-    let previous = me.with_file_name("taranga-previous.exe");
+    let fresh = me.with_file_name("windows-flow-new.exe");
+    let previous = me.with_file_name("windows-flow-previous.exe");
     std::fs::write(&fresh, program).ok()?;
     if !rename(&me, &previous) {
         let _ = std::fs::remove_file(&fresh);
@@ -155,7 +155,7 @@ fn get(url: &str, most: usize) -> Result<Vec<u8>> {
     let (host, path) = (wide(host), wide(path));
     unsafe {
         let proxy = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-        let session = Net::new(WinHttpOpen(w!("Taranga"), proxy, None, None, 0))?;
+        let session = Net::new(WinHttpOpen(w!("Windows Flow"), proxy, None, None, 0))?;
         WinHttpSetTimeouts(session.0, 10_000, 10_000, 30_000, 30_000)?;
         let server = Net::new(WinHttpConnect(session.0, PCWSTR(host.as_ptr()), port, 0))?;
         let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };

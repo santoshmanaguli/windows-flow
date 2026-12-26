@@ -19,8 +19,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: Taranga version
-      description: "The wave, then About Taranga"
+      label: Windows Flow version
+      description: "The wave, then About Windows Flow"
     validations: { required: true }
   - type: input
     id: windows
@@ -31,5 +31,5 @@ body:
   - type: textarea
     id: crash
     attributes:
-      label: Contents of %APPDATA%\Taranga\crash.txt, if there is one
+      label: Contents of %APPDATA%\Windows Flow\crash.txt, if there is one
       render: text

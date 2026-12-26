@@ -2,8 +2,8 @@
 //! the program; everything else is left to Windows, which knows all scripts.
 
 use crate::win::wide;
+use flow_paint::{Face, Mask};
 use std::{collections::HashMap, rc::Rc};
-use taranga_paint::{Face, Mask};
 use windows::{
     core::w,
     Win32::{Foundation::SIZE, Graphics::Gdi::*},

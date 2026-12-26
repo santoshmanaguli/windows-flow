@@ -9,9 +9,9 @@ use crate::{
     win::{from_wide, wide, Surface},
     worker::Entry,
 };
+use flow_core::{calc, motion::Spring, search};
+use flow_paint::Rect;
 use std::{collections::HashMap, time::Instant};
-use taranga_core::{calc, motion::Spring, search};
-use taranga_paint::Rect;
 use windows::{
     core::{w, Result},
     Win32::{
@@ -84,7 +84,7 @@ impl Finder {
             Some((t.to_string(), n.parse().ok()?))
         });
         Ok(Self {
-            surf: Surface::new(w!("Taranga Search"), true)?,
+            surf: Surface::new(w!("Windows Flow Search"), true)?,
             open: false,
             apps: Vec::new(),
             files: Vec::new(),
