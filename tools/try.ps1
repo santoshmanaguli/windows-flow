@@ -23,6 +23,7 @@ public static class U {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
   [DllImport("user32.dll")] public static extern bool EnumWindows(E f, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", EntryPoint="SystemParametersInfoW")] public static extern bool Pv(uint a, uint b, IntPtr c, uint d);
@@ -81,6 +82,7 @@ function Bright($x, $y) {
   $b = New-Object System.Drawing.Bitmap 1, 1; $g = [System.Drawing.Graphics]::FromImage($b)
   $g.CopyFromScreen($x, $y, 0, 0, $b.Size); $g.Dispose(); $c = $b.GetPixel(0, 0).GetBrightness(); $b.Dispose(); $c
 }
+function Title($h) { $t = New-Object System.Text.StringBuilder 300; [U]::GetWindowText($h, $t, 300) | Out-Null; "$t" }
 function Animation { $a = [int[]](8, 0); [U]::SystemParametersInfo(0x48, 8, $a, 0) | Out-Null; $a[1] }
 
 Say "$((Get-CimInstance Win32_OperatingSystem).Caption), session $((Get-Process -Id $PID).SessionId), screen $([System.Windows.Forms.SystemInformation]::VirtualScreen.Size)"
