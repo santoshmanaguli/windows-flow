@@ -1,0 +1,84 @@
+name: build
+# Every push to main that changes the program is tested, built, tried on a real Windows
+# desktop and released. Copies that came from a release find it by themselves within three
+# hours. A push to a branch try/... does all but the release, and leaves its pictures in the
+# branch test-results.
+on:
+  push:
+    branches: [main, "try/**"]
+    paths: ["crates/**", "tools/**", "Cargo.toml", "Cargo.lock", ".github/workflows/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --all --check
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      # 0.8 from Cargo.toml, then the number of this run: always higher than the last.
+      - id: version
+        shell: bash
+        run: |
+          base=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2 | cut -d. -f1,2)
+          echo "version=$base.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+        env:
+          FLOW_VERSION: ${{ steps.version.outputs.version }}
+          FLOW_FEED: https://api.github.com/repos/${{ github.repository }}/releases/latest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-flow
+          path: target/release/windows-flow.exe
+      - name: try it on a real desktop
+        shell: pwsh
+        timeout-minutes: 15
+        run: ./tools/try.ps1 -Exe target/release/windows-flow.exe -Out out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
+          path: out
+  pictures:
+    if: always() && startsWith(github.ref, 'refs/heads/try/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pictures
+          path: out
+      - run: |
+          cd out && git init -q -b test-results && git add -A
+          git -c user.name=build -c user.email=build@users.noreply.github.com commit -qm "$GITHUB_SHA"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" test-results
+        env:
+          GH_TOKEN: ${{ github.token }}
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build, format]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-flow
+      - run: >
+          gh release create "v${{ needs.build.outputs.version }}" windows-flow.exe
+          --target "$GITHUB_SHA" --generate-notes --latest --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
