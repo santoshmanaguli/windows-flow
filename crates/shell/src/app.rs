@@ -270,8 +270,10 @@ impl App {
             Event::Move(h, x, y) if h == menu => self.menu.moved(&self.cx, x, y),
             Event::Leave(h) if h == menu => self.menu.left(),
             Event::Click(h, x, y) | Event::Menu(h, x, y) if h == menu => {
-                let id = self.menu.click(&self.cx, x, y);
-                self.picked(id);
+                // A click on a separator chooses nothing and leaves the menu open.
+                if let Some(id) = self.menu.click(&self.cx, x, y) {
+                    self.picked(Some(id));
+                }
             }
             Event::Blur(h) if h == menu => {
                 self.menu.sheet.blurred();
