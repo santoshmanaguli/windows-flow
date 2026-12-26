@@ -135,3 +135,4 @@ Check "after a kill Windows has its animation" ((Animation) -eq 1)
 # 3
 # 4
 # 5
+# 6
