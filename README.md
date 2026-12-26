@@ -36,7 +36,7 @@
 Download `taranga.exe` from the releases, or build it, and run it. No installation, no administrator rights.
 
 It runs **beside** the Windows taskbar. While it runs, Windows' own minimise animation is off; it comes back when
-Taranga ends. To hide the taskbar, click the wave at the top left and choose
+Taranga ends. To hide the taskbar, click the wave at the top left and turn on
 *Hide Windows taskbar* in the settings. A small guard process brings it back if Taranga ends for any reason. If you ever need to
 do that by hand:
 
@@ -66,8 +66,9 @@ Windows Settings and affects all programs.
 
 Click the wave, then *Taranga Settings…*, or right-click the line in the dock. Changes take effect at once.
 
-Most are in the menu behind the wave, also a picture of your own for that corner. The rest are in `%APPDATA%\Taranga\config.txt`: icon size, magnification,
-minimise effect, updates, menu bar on or off, and the pinned apps.
+![Settings](docs/settings.png)
+
+They are kept in `%APPDATA%\Taranga\config.txt`, which you may also edit by hand.
 
 ## Build
 
