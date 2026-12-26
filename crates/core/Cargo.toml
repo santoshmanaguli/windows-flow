@@ -1,0 +1,6 @@
+[package]
+name = "taranga-core"
+description = "Taranga's logic: springs, dock layout, search, sums, settings. No Windows calls."
+version.workspace = true
+edition.workspace = true
+license.workspace = true

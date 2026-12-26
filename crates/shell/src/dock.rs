@@ -1,0 +1,534 @@
+//! The dock.
+
+use crate::{
+    apps::{self, Running},
+    cx::{Act, Cx},
+    taskbar::Edge,
+    win::{from_wide, Popup, Surface},
+};
+use taranga_core::{
+    dock::{self, Slot, Wave},
+    motion::{hop, Spring},
+};
+use taranga_paint::{Color, Rect};
+use windows::{
+    core::{w, Result, PCWSTR},
+    Win32::{
+        Foundation::*,
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
+};
+
+const HOP: f32 = 0.62;
+/// Hop this long at most while waiting for a window.
+const PATIENCE: f32 = 9.0;
+/// Icons within this many slots of the pointer grow.
+const REACH: f32 = 2.7;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    App,
+    Line,
+    Bin,
+}
+
+struct Item {
+    kind: Kind,
+    key: String,
+    target: String,
+    name: String,
+    pinned: bool,
+    windows: Vec<HWND>,
+    /// 0 is gone, 1 is there; the slot opens and closes with it.
+    presence: Spring,
+    /// Seconds since a start was asked for.
+    waiting: Option<f32>,
+}
+
+impl Item {
+    fn new(kind: Kind, target: String, cx: &mut Cx) -> Self {
+        let (key, name) = match kind {
+            Kind::App => (apps::resolve(&target).to_lowercase(), cx.names.get(&target)),
+            Kind::Bin => ("bin".into(), "Recycle Bin".into()),
+            Kind::Line => ("line".into(), String::new()),
+        };
+        Self {
+            kind,
+            key,
+            target,
+            name,
+            pinned: false,
+            windows: Vec::new(),
+            presence: Spring::new(0.0, 0.32, 0.85),
+            waiting: None,
+        }
+    }
+}
+
+pub struct Dock {
+    pub surf: Surface,
+    pub edge: Edge,
+    items: Vec<Item>,
+    slots: Vec<Slot>,
+    /// 1 while the pointer is on the dock.
+    hover: Spring,
+    shown: Spring,
+    label: Spring,
+    label_text: String,
+    pointer: Option<f32>,
+    active: Option<HWND>,
+    /// Seconds the pointer has been away, for auto-hide.
+    away: f32,
+    strip: Vec<u32>,
+    pos: (i32, i32),
+    /// Icon size at rest, in real pixels.
+    icon: f32,
+    floor: i32,
+    pub dirty: bool,
+}
+
+impl Dock {
+    pub fn new() -> Result<Self> {
+        let surf = Surface::new(w!("Taranga Dock"), false)?;
+        Ok(Self {
+            edge: Edge::new(surf.hwnd, false),
+            surf,
+            items: Vec::new(),
+            slots: Vec::new(),
+            hover: Spring::new(0.0, 0.22, 1.0),
+            shown: Spring::new(1.0, 0.34, 0.92),
+            label: Spring::new(0.0, 0.18, 1.0),
+            label_text: String::new(),
+            pointer: None,
+            active: None,
+            away: 0.0,
+            strip: Vec::new(),
+            pos: (0, 0),
+            icon: 48.0,
+            floor: 0,
+            dirty: true,
+        })
+    }
+
+    pub fn targets(&self) -> impl Iterator<Item = &str> {
+        self.items.iter().map(|i| i.target.as_str())
+    }
+
+    fn pad(&self, cx: &Cx) -> f32 {
+        9.0 * cx.scale
+    }
+    fn slot(&self) -> f32 {
+        self.icon * 1.16
+    }
+
+    /// Bring the items in line with the pins and what is running.
+    pub fn update(&mut self, cx: &mut Cx, running: Vec<Running>, active: Option<HWND>) {
+        let first = self.items.is_empty();
+        let mut old = std::mem::take(&mut self.items);
+        let mut left: Vec<Running> = running;
+        let mut take = |cx: &mut Cx, kind: Kind, target: &str, key: Option<&str>| -> Item {
+            let at = old.iter().position(|i| match key {
+                Some(k) => i.key == k,
+                None => i.target == target,
+            });
+            match at {
+                Some(i) => old.remove(i),
+                None => Item::new(kind, target.to_string(), cx),
+            }
+        };
+
+        let mut items: Vec<Item> = Vec::new();
+        for pin in cx.cfg.pins.clone().unwrap_or_default() {
+            let mut item = take(cx, Kind::App, &pin, None);
+            // Two pins of one program: the first one gets the windows.
+            if items.iter().any(|i| i.key == item.key && i.target == item.target) {
+                continue;
+            }
+            item.pinned = true;
+            item.windows = match left.iter().position(|r| r.key == item.key) {
+                Some(i) => left.remove(i).windows,
+                None => Vec::new(),
+            };
+            items.push(item);
+        }
+        // Programs keep the order in which they came, whichever is in front.
+        let order: Vec<String> = old.iter().map(|i| i.key.clone()).collect();
+        left.sort_by_key(|r| order.iter().position(|k| *k == r.key).unwrap_or(usize::MAX));
+        let mut take = |cx: &mut Cx, kind: Kind, target: &str, key: &str| -> Item {
+            match old.iter().position(|i| i.key == key) {
+                Some(i) => old.remove(i),
+                None => Item::new(kind, target.to_string(), cx),
+            }
+        };
+        for r in left {
+            let mut item = take(cx, Kind::App, &r.target, &r.key);
+            item.pinned = false;
+            item.windows = r.windows;
+            items.push(item);
+        }
+        items.push(take(cx, Kind::Line, "", "line"));
+        items.push(take(cx, Kind::Bin, apps::RECYCLE_BIN, "bin"));
+        for i in &mut items {
+            i.presence.target = 1.0;
+            if first || cx.calm {
+                i.presence.snap(1.0);
+            }
+        }
+        // Whatever is left over closes its slot before it goes.
+        for mut i in old {
+            if !cx.calm && i.presence.value > 0.01 {
+                i.presence.target = 0.0;
+                i.windows.clear();
+                i.waiting = None;
+                let at = items.len().saturating_sub(2);
+                items.insert(at, i);
+            }
+        }
+        self.items = items;
+        self.active = active;
+        self.place(cx);
+    }
+
+    /// Work out sizes and where the window goes.
+    pub fn place(&mut self, cx: &mut Cx) {
+        let f = cx.scale;
+        let extra = cx.cfg.magnify - 1.0;
+        let room = cx.width() as f32 - 60.0 * f;
+        self.icon = dock::fit(cx.cfg.icon_size * f, self.items.len(), room / 1.16, extra, REACH).floor();
+        let slot = self.slot();
+        let glass = self.icon + 2.0 * self.pad(cx);
+        let margin = 6.0 * f;
+
+        self.floor = if cx.cfg.auto_hide {
+            self.edge.release();
+            let mut work = RECT::default();
+            unsafe {
+                let _ = SystemParametersInfoW(
+                    SPI_GETWORKAREA,
+                    0,
+                    Some((&raw mut work).cast()),
+                    Default::default(),
+                );
+            }
+            if work.bottom > cx.screen.top {
+                work.bottom.min(cx.screen.bottom)
+            } else {
+                cx.screen.bottom
+            }
+        } else {
+            self.edge.hold(cx.screen, (glass + 2.0 * margin) as i32).bottom
+        };
+
+        let widths: f32 = self.items.iter().map(|i| self.width(i, slot, f)).fold(0.0, |a, b| a + b.max(0.0));
+        let growth = extra * REACH * slot * 1.05;
+        let w = (widths.max(self.items.len() as f32 * slot) + growth + 2.0 * self.pad(cx) + 70.0 * f) as i32;
+        let w = w.min(cx.width());
+        let h = (glass + margin + self.icon * (extra + 0.45) + 44.0 * f) as i32;
+        // Widths settle on steps so that one more icon rarely means a new bitmap.
+        let w = ((w + 127) / 128 * 128).min(cx.width());
+        let pos = (cx.screen.left + (cx.width() - w) / 2, self.floor - h);
+        if (w, h) != (self.surf.w, self.surf.h) || pos != self.pos {
+            self.surf.resize(w, h);
+            self.pos = pos;
+            self.reglass(cx);
+        }
+        self.dirty = true;
+    }
+
+    pub fn reglass(&mut self, cx: &Cx) {
+        let (x, y) = (self.pos.0 - cx.screen.left, self.pos.1 - cx.screen.top);
+        self.strip = cx.back.strip(x, y, self.surf.w, self.surf.h);
+        self.dirty = true;
+    }
+
+    fn width(&self, i: &Item, slot: f32, f: f32) -> f32 {
+        let full = if i.kind == Kind::Line { 15.0 * f } else { slot };
+        full * i.presence.value.max(0.0)
+    }
+
+    fn layout(&mut self, cx: &Cx) {
+        let slot = self.slot();
+        let widths: Vec<f32> = self.items.iter().map(|i| self.width(i, slot, cx.scale)).collect();
+        let wave = match self.pointer {
+            Some(at) if cx.cfg.magnify > 1.0 => {
+                Wave { at, reach: REACH * slot, extra: (cx.cfg.magnify - 1.0) * self.hover.value.max(0.0) }
+            }
+            _ => Wave::FLAT,
+        };
+        self.slots = dock::layout(&widths, self.surf.w as f32 / 2.0, wave);
+    }
+
+    /// Move everything forward. Returns true while there is movement.
+    pub fn step(&mut self, dt: f32, cx: &mut Cx) -> bool {
+        let mut busy = false;
+        self.layout(cx);
+        self.name_it();
+        let hovering = self.hover.target > 0.5;
+        if cx.cfg.auto_hide {
+            self.away = if hovering { 0.0 } else { self.away + dt };
+            let launching = self.items.iter().any(|i| i.waiting.is_some());
+            let stay = hovering || launching || self.away < 0.45;
+            self.shown.target = if stay && (self.shown.target > 0.5 || hovering) { 1.0 } else { 0.0 };
+            busy |= stay && !hovering && self.shown.target > 0.5;
+        } else {
+            self.shown.target = 1.0;
+        }
+        if cx.calm {
+            for s in [&mut self.hover, &mut self.shown, &mut self.label] {
+                if s.value != s.target {
+                    s.snap(s.target);
+                    self.dirty = true;
+                }
+            }
+        }
+        for s in [&mut self.hover, &mut self.shown, &mut self.label] {
+            busy |= s.step(dt);
+        }
+        let mut closed = false;
+        for i in &mut self.items {
+            busy |= i.presence.step(dt);
+            closed |= i.presence.target == 0.0 && i.presence.value <= 0.01;
+            if let Some(t) = i.waiting {
+                let next = t + dt;
+                let landed = (t / HOP) as i32 != (next / HOP) as i32;
+                let done = !i.windows.is_empty() || next > PATIENCE;
+                i.waiting = if landed && done { None } else { Some(next) };
+                // Waiting without hops needs no frames, only an end.
+                busy = true;
+            }
+        }
+        if closed {
+            self.items.retain(|i| i.presence.target > 0.0 || i.presence.value > 0.01);
+        }
+        if self.hover.value <= 0.001 && !hovering {
+            self.pointer = None;
+        }
+        busy
+    }
+
+    pub fn paint(&mut self, cx: &mut Cx) {
+        self.layout(cx);
+        let f = cx.scale;
+        let (w, h) = (self.surf.w as f32, self.surf.h as f32);
+        let pad = self.pad(cx);
+        let glass_h = self.icon + 2.0 * pad;
+        let margin = 6.0 * f;
+        let hidden = 1.0 - self.shown.value;
+        let down = hidden * (glass_h + margin * 2.0 + 4.0 * f);
+        let left = self.slots.first().map_or(w / 2.0, |s| s.left);
+        let right = self.slots.last().map_or(w / 2.0, |s| s.right);
+        let glass = Rect::new(left - pad, h - margin - glass_h + down, right - left + 2.0 * pad, glass_h);
+        let round = (glass_h * 0.3).min(24.0 * f);
+        let ink = cx.ink();
+        let base = glass.y + pad + self.icon - 1.0 * f;
+
+        let slot = self.slot();
+        let mut c = self.surf.canvas();
+        c.clear();
+        if hidden > 0.98 {
+            // Nearly invisible, but enough for the pointer to find the dock.
+            c.rrect(Rect::new(glass.x, h - 3.0, glass.w, 3.0), 0.0, Color::BLACK.alpha(0.005));
+            self.surf.present(self.pos.0, self.pos.1, 1.0);
+            self.dirty = false;
+            return;
+        }
+        c.shadow(glass, round, 16.0 * f, 5.0 * f, Color::BLACK.alpha(if cx.dark { 0.34 } else { 0.22 }));
+        c.glass(glass, round, &self.strip);
+        c.outline(glass, round, 1.0f32.max(f * 0.8), cx.rim());
+
+        let mut label = None;
+        for (i, s) in self.items.iter().zip(&self.slots) {
+            let show = i.presence.value.clamp(0.0, 1.0);
+            if show < 0.02 {
+                continue;
+            }
+            if i.kind == Kind::Line {
+                let r = Rect::new(
+                    s.center() - 0.5 * f,
+                    glass.y + pad + 2.0 * f,
+                    1.0f32.max(f),
+                    self.icon - 4.0 * f,
+                );
+                c.rrect(r, 0.0, ink.alpha(0.22 * show));
+                continue;
+            }
+            let size = self.icon * s.width() / slot;
+            let lift = i.waiting.filter(|_| !cx.calm).map_or(0.0, |t| hop(t, HOP) * self.icon * 0.42);
+            let r = Rect::new(s.center() - size / 2.0, base - size - lift, size, size);
+            // Keep the pointer on the dock where a grown icon is see-through.
+            c.rrect(Rect::new(s.left, r.y, s.width(), base - r.y), 0.0, Color::BLACK.alpha(0.005));
+            cx.draw_icon(&mut c, &i.target, &i.name, r, show);
+            if !i.windows.is_empty() {
+                let on = self.active.is_some_and(|a| i.windows.contains(&a));
+                let (dw, dh) = (if on { 11.0 * f } else { 4.0 * f }, 3.6 * f);
+                let dot = Rect::new(s.center() - dw / 2.0, glass.bottom() - 6.2 * f, dw, dh);
+                c.rrect(dot, dh / 2.0, ink.alpha(if on { 0.95 } else { 0.6 } * show));
+            }
+            if i.name == self.label_text && label.is_none() {
+                label = Some((s.center(), r.y));
+            }
+        }
+        if let (Some((x, y)), true) = (label, self.label.value > 0.01) {
+            let k = self.label.value.clamp(0.0, 1.0);
+            let m = cx.text.get(&self.label_text, 13.0 * f, false, 320.0 * f);
+            let (bw, bh) = (m.w as f32 + 22.0 * f, 27.0 * f);
+            let bx = (x - bw / 2.0).clamp(4.0, (w - bw - 4.0).max(4.0));
+            let b = Rect::new(bx, (y - bh - 9.0 * f + (1.0 - k) * 5.0 * f).max(1.0), bw, bh);
+            let (fill, text) = if cx.dark {
+                (Color::rgb(0x26282e), Color::WHITE)
+            } else {
+                (Color::rgb(0xfcfcfd), Color::rgb(0x1b1c20))
+            };
+            c.shadow(b, 9.0 * f, 8.0 * f, 2.0 * f, Color::BLACK.alpha(0.28 * k));
+            c.rrect(b, 9.0 * f, fill.alpha(0.97 * k));
+            c.outline(b, 9.0 * f, 1.0, Color::WHITE.alpha(0.12 * k));
+            c.mask(&m, b.x + 11.0 * f, b.y + (bh - m.h as f32) / 2.0, text.alpha(k));
+        }
+        self.surf.present(self.pos.0, self.pos.1, 1.0);
+        self.dirty = false;
+    }
+
+    // ---- the pointer
+
+    fn at(&self, x: i32) -> Option<usize> {
+        dock::hit(&self.slots, x as f32).filter(|&i| self.items[i].presence.target > 0.0)
+    }
+
+    pub fn moved(&mut self, x: i32) {
+        self.pointer = Some(x as f32);
+        self.hover.target = 1.0;
+        self.dirty = true;
+    }
+
+    /// Name the icon under the pointer. Done for every frame, because icons slide under
+    /// a pointer that stands still.
+    fn name_it(&mut self) {
+        let under = self.pointer.filter(|_| self.hover.target > 0.5).and_then(|x| self.at(x as i32));
+        let under = under.map(|i| &self.items[i]).filter(|i| i.kind != Kind::Line);
+        self.label.target = under.is_some() as u8 as f32;
+        if let Some(i) = under.filter(|i| i.name != self.label_text) {
+            self.label_text = i.name.clone();
+        }
+    }
+
+    pub fn left(&mut self) {
+        self.hover.target = 0.0;
+        self.label.target = 0.0;
+        self.dirty = true;
+    }
+
+    pub fn click(&mut self, x: i32) {
+        let Some(n) = self.at(x) else { return };
+        let active = self.active;
+        let i = &mut self.items[n];
+        match (i.kind, i.windows.as_slice()) {
+            (Kind::Line, _) => {}
+            (Kind::Bin, _) => apps::open("shell:RecycleBinFolder"),
+            (Kind::App, []) => {
+                if i.waiting.is_none() {
+                    i.waiting = Some(0.0);
+                    apps::open(&i.target);
+                }
+            }
+            (Kind::App, [one]) => {
+                if active == Some(*one) {
+                    apps::minimize(*one)
+                } else {
+                    apps::focus(*one)
+                }
+            }
+            // Front window first in the list, so the last is the one not seen longest.
+            (Kind::App, many) => {
+                let front = active.is_some_and(|a| many.contains(&a));
+                apps::focus(if front { many[many.len() - 1] } else { many[0] });
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn new_window(&mut self, x: i32) {
+        let Some(i) = self.at(x) else { return };
+        if self.items[i].kind == Kind::App {
+            apps::open(&self.items[i].target);
+        }
+    }
+
+    /// Right click. Changes to pins are made here; the rest is for the caller.
+    pub fn menu(&mut self, cx: &mut Cx, x: i32) -> Option<Act> {
+        let menu = Popup::new()?;
+        let item = self.at(x).filter(|&i| self.items[i].kind != Kind::Line);
+        let sx = self.pos.0 + item.map_or(x as f32, |i| self.slots[i].left) as i32;
+        let sy = self.floor - (self.icon + 2.0 * self.pad(cx) + 12.0 * cx.scale) as i32;
+        let Some(n) = item else {
+            let c = &cx.cfg;
+            menu.add(Act::AutoHide as usize, "Hide automatically", c.auto_hide)
+                .add(Act::Magnify as usize, "Magnify icons", c.magnify > 1.0)
+                .add(Act::HideTaskbar as usize, "Hide the Windows taskbar", c.hide_taskbar)
+                .add(0, "", false)
+                .add(Act::EditSettings as usize, "Edit settings file", false)
+                .add(Act::Quit as usize, "Quit Taranga", false);
+            return Act::from_id(menu.ask(self.surf.hwnd, sx, sy, true));
+        };
+        let i = &self.items[n];
+        if i.kind == Kind::Bin {
+            menu.add(101, "Open", false).add(102, "Empty Recycle Bin", false);
+            match menu.ask(self.surf.hwnd, sx, sy, true) {
+                101 => apps::open("shell:RecycleBinFolder"),
+                // Windows asks for confirmation itself.
+                102 => unsafe {
+                    let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
+                },
+                _ => {}
+            }
+            return None;
+        }
+        for (k, h) in i.windows.iter().take(12).enumerate() {
+            let mut title = [0u16; 80];
+            let len = unsafe { GetWindowTextW(*h, &mut title) };
+            menu.add(200 + k, &from_wide(&title[..len.max(0) as usize]), self.active == Some(*h));
+        }
+        if !i.windows.is_empty() {
+            menu.add(0, "", false);
+        }
+        menu.add(103, if i.windows.is_empty() { "Open" } else { "New window" }, false).add(
+            104,
+            "Keep in dock",
+            i.pinned,
+        );
+        if i.pinned && n > 0 {
+            menu.add(106, "Move left", false);
+        }
+        if i.pinned && self.items.get(n + 1).is_some_and(|i| i.pinned) {
+            menu.add(107, "Move right", false);
+        }
+        if !i.windows.is_empty() {
+            let all = if i.windows.len() > 1 { "Close all windows" } else { "Close window" };
+            menu.add(0, "", false).add(105, all, false);
+        }
+        let (target, windows, pinned) = (i.target.clone(), i.windows.clone(), i.pinned);
+        let chosen = menu.ask(self.surf.hwnd, sx, sy, true);
+        let pins = cx.cfg.pins.get_or_insert_with(Vec::new);
+        let at = pins.iter().position(|p| *p == target);
+        match (chosen, at) {
+            (103, _) => {
+                if windows.is_empty() {
+                    self.items[n].waiting = Some(0.0);
+                }
+                apps::open(&target);
+            }
+            (104, Some(p)) if pinned => {
+                pins.remove(p);
+            }
+            (104, _) => pins.push(target),
+            (105, _) => windows.iter().for_each(|h| apps::close(*h)),
+            (106, Some(p)) if p > 0 => pins.swap(p, p - 1),
+            (107, Some(p)) if p + 1 < pins.len() => pins.swap(p, p + 1),
+            (id @ 200..=211, _) => apps::focus(windows[id - 200]),
+            _ => {}
+        }
+        if matches!(chosen, 104 | 106 | 107) {
+            crate::store::save_config(&cx.cfg);
+        }
+        None
+    }
+}

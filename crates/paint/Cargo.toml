@@ -1,0 +1,6 @@
+[package]
+name = "taranga-paint"
+description = "A small software painter: glass, shadows, icons and text masks."
+version.workspace = true
+edition.workspace = true
+license.workspace = true

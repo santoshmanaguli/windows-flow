@@ -1,0 +1,297 @@
+//! Which programs have windows, and how to start, show and close them.
+
+use crate::win::{from_wide, wide};
+use std::{collections::HashMap, path::Path};
+use windows::{
+    core::{Interface, BOOL, PCWSTR, PWSTR},
+    Win32::{
+        Foundation::*,
+        Graphics::Dwm::*,
+        Storage::{EnhancedStorage::PKEY_AppUserModel_ID, FileSystem::*, Packaging::Appx::*},
+        System::{Com::*, Threading::*},
+        UI::{
+            Shell::{PropertiesSystem::*, *},
+            WindowsAndMessaging::*,
+        },
+    },
+};
+
+pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
+pub const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+
+/// One program with windows open.
+#[derive(Clone, Debug)]
+pub struct Running {
+    /// Same for all windows of a program; lower case.
+    pub key: String,
+    /// What to open to start it.
+    pub target: String,
+    pub windows: Vec<HWND>,
+}
+
+unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
+    (*(lp.0 as *mut Vec<HWND>)).push(h);
+    true.into()
+}
+
+/// Would Alt+Tab show this window?
+fn is_app_window(h: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 {
+            return false;
+        }
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let on_bar = style & WS_EX_APPWINDOW.0 != 0;
+        let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+        if !on_bar && (owned || style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0) {
+            return false;
+        }
+        // Store apps leave invisible windows around; "cloaked" also means another desktop.
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+        cloaked == 0
+    }
+}
+
+/// All programs with windows, front window first.
+pub fn running() -> Vec<Running> {
+    let mut all: Vec<HWND> = Vec::with_capacity(256);
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
+    }
+    let mut out: Vec<Running> = Vec::new();
+    for h in all.into_iter().filter(|h| is_app_window(*h)) {
+        let Some(target) = target_of(h) else { continue };
+        let key = target.to_lowercase();
+        match out.iter_mut().find(|r| r.key == key) {
+            Some(r) => r.windows.push(h),
+            None => out.push(Running { key, target, windows: vec![h] }),
+        }
+    }
+    out
+}
+
+/// What to open to get the program of this window: an .exe path or an entry of the
+/// apps folder.
+pub fn target_of(h: HWND) -> Option<String> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == std::process::id() {
+            return None;
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(h, &mut class);
+        if from_wide(&class[..n as usize]) == "ApplicationFrameWindow" {
+            // The frame belongs to Windows; the app inside is only named by a property.
+            let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
+            let id = store.GetValue(&PKEY_AppUserModel_ID).ok()?.to_string();
+            return (!id.is_empty()).then(|| APPS_FOLDER.to_string() + &id);
+        }
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let packaged = !on_wine()
+            && GetApplicationUserModelId(p, &mut n, Some(PWSTR(buf.as_mut_ptr()))) == ERROR_SUCCESS;
+        let target = if packaged {
+            Some(APPS_FOLDER.to_string() + &from_wide(&buf))
+        } else {
+            n = buf.len() as u32;
+            QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n)
+                .is_ok()
+                .then(|| from_wide(&buf[..n as usize]))
+        };
+        let _ = CloseHandle(p);
+        target
+    }
+}
+
+/// Wine, where we test, has no Store apps and ends programs that ask about them.
+fn on_wine() -> bool {
+    use windows::{core::s, core::w, Win32::System::LibraryLoader::*};
+    static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WINE.get_or_init(|| unsafe {
+        let ntdll = GetModuleHandleW(w!("ntdll.dll"));
+        ntdll.is_ok_and(|m| GetProcAddress(m, s!("wine_get_version")).is_some())
+    })
+}
+
+/// Program and icon file of a shortcut; either may be empty.
+fn read_link(path: &str) -> windows::core::Result<(String, String)> {
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let file: IPersistFile = link.cast()?;
+        file.Load(PCWSTR(wide(path).as_ptr()), STGM_READ)?;
+        let (mut target, mut icon, mut index) = ([0u16; 1024], [0u16; 1024], 0);
+        link.GetPath(&mut target, std::ptr::null_mut(), 0)?;
+        let _ = link.GetIconLocation(&mut icon, &mut index);
+        Ok((from_wide(&target), from_wide(&icon)))
+    }
+}
+
+fn is_link(target: &str) -> bool {
+    target.to_lowercase().ends_with(".lnk")
+}
+
+/// The program a shortcut points at. Other targets are returned as they are.
+pub fn resolve(target: &str) -> String {
+    match is_link(target).then(|| read_link(target)) {
+        Some(Ok((exe, _))) if !exe.is_empty() => exe,
+        _ => target.to_string(),
+    }
+}
+
+/// Where the icon is. A shortcut without an icon of its own shows that of its program,
+/// taken from there so that it comes without the little arrow.
+pub fn icon_source(target: &str) -> String {
+    match is_link(target).then(|| read_link(target)) {
+        Some(Ok((exe, icon))) if !exe.is_empty() && (icon.is_empty() || icon.eq_ignore_ascii_case(&exe)) => {
+            exe
+        }
+        _ => target.to_string(),
+    }
+}
+
+#[derive(Default)]
+pub struct Names(HashMap<String, String>);
+
+impl Names {
+    /// What people call this program.
+    pub fn get(&mut self, target: &str) -> String {
+        if let Some(n) = self.0.get(target) {
+            return n.clone();
+        }
+        let stem = || {
+            let s = Path::new(target).file_stem().unwrap_or_default().to_string_lossy();
+            let mut c = s.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        };
+        let name = if target.starts_with(APPS_FOLDER) || target.starts_with("::") {
+            shell_name(target)
+        } else if target.to_lowercase().ends_with(".exe") {
+            description(target)
+        } else {
+            None
+        };
+        let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(stem);
+        self.0.insert(target.to_string(), name.clone());
+        name
+    }
+}
+
+fn shell_name(target: &str) -> Option<String> {
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(target).as_ptr()), None).ok()?;
+        take(item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?)
+    }
+}
+
+/// Copy a string the system allocated, and free it.
+pub fn take(p: PWSTR) -> Option<String> {
+    unsafe {
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+/// The description inside an .exe, such as "Google Chrome".
+fn description(exe: &str) -> Option<String> {
+    unsafe {
+        let file = wide(exe);
+        let file = PCWSTR(file.as_ptr());
+        let size = GetFileVersionInfoSizeW(file, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(file, None, size, data.as_mut_ptr().cast()).ok()?;
+        let ask = |what: &str| -> Option<&[u16]> {
+            let (mut p, mut n) = (std::ptr::null_mut(), 0u32);
+            let what = wide(what);
+            let found = VerQueryValueW(data.as_ptr().cast(), PCWSTR(what.as_ptr()), &mut p, &mut n);
+            (found.as_bool() && n > 0).then(|| std::slice::from_raw_parts(p as *const u16, n as usize))
+        };
+        // This one counts bytes; the texts below count characters.
+        let lang = ask("\\VarFileInfo\\Translation")?;
+        let path = format!(
+            "\\StringFileInfo\\{:04x}{:04x}\\FileDescription",
+            lang.first()?,
+            *(lang.as_ptr().add(1))
+        );
+        ask(&path).map(from_wide)
+    }
+}
+
+/// Open a program, file, folder or address, as a double click would.
+pub fn open(target: &str) {
+    run(target, "");
+}
+
+pub fn run(target: &str, args: &str) {
+    let (target, args) = (wide(target), wide(args));
+    // The shell may take its time, above all with network drives.
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            PCWSTR(target.as_ptr()),
+            PCWSTR(args.as_ptr()),
+            None,
+            SW_SHOWNORMAL,
+        );
+    });
+}
+
+pub fn focus(h: HWND) {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+pub fn minimize(h: HWND) {
+    unsafe {
+        let _ = ShowWindowAsync(h, SW_MINIMIZE);
+    }
+}
+
+/// Ask a window to close; it may still ask to save.
+pub fn close(h: HWND) {
+    unsafe {
+        let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// The dock for a first run: what is pinned to the Windows taskbar.
+pub fn first_pins() -> Vec<String> {
+    let mut pins = Vec::new();
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    pins.push(format!(r"{root}\explorer.exe"));
+    if let Ok(data) = std::env::var("APPDATA") {
+        let dir = data + r"\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar";
+        let mut links: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path().to_string_lossy().into_owned())
+            .filter(|p| p.to_lowercase().ends_with(".lnk"))
+            .filter(|p| !resolve(p).to_lowercase().ends_with("explorer.exe"))
+            .filter(|p| !p.ends_with("File Explorer.lnk"))
+            .collect();
+        links.sort_by_key(|l| l.to_lowercase());
+        pins.extend(links);
+    }
+    if pins.len() == 1 {
+        for exe in [r"system32\notepad.exe", r"system32\mspaint.exe"] {
+            let p = format!(r"{root}\{exe}");
+            if Path::new(&p).exists() {
+                pins.push(p);
+            }
+        }
+    }
+    pins
+}

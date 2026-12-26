@@ -1,0 +1,9 @@
+//! Everything in Taranga that can be reasoned about without Windows.
+//! This crate has no dependencies and no `unsafe`; its tests run on any system.
+#![forbid(unsafe_code)]
+
+pub mod calc;
+pub mod config;
+pub mod dock;
+pub mod motion;
+pub mod search;

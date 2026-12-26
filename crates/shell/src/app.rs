@@ -1,0 +1,477 @@
+//! Start, main loop, and the wiring between the parts.
+
+use crate::{
+    apps,
+    bar::Bar,
+    cx::{Act, Cx},
+    dock::Dock,
+    finder::{self, Finder},
+    store, taskbar,
+    win::{self, wide, Event, CLASS, WM_ASK_QUIT},
+    worker::{News, Workers},
+};
+use std::{
+    ffi::c_void,
+    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+    time::{Duration, Instant},
+};
+use windows::{
+    core::{w, Result, PCWSTR},
+    Win32::{
+        Foundation::*,
+        Graphics::Dwm::DwmFlush,
+        System::{
+            Com::*, Console::*, Power::SetSuspendState, Registry::*, Shutdown::LockWorkStation, Threading::*,
+        },
+        UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
+
+const REFRESH: usize = 1;
+pub const CLOCK: usize = 2;
+const LOOK: usize = 3;
+const HOTKEY: i32 = 1;
+const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+const NAME: PCWSTR = w!("Taranga");
+
+const HELP: &str = "Taranga: a dock, menu bar and search for Windows
+
+  taranga              start
+  taranga --quit       end the running copy
+  taranga --restore    show the Windows taskbar again, whatever happened
+  taranga --version    print the version
+";
+
+pub fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => {}
+        ["--guard", pid] => return taskbar::guard(pid.parse().unwrap_or(0)),
+        ["--quit"] => return ask_quit(),
+        ["--restore"] => {
+            ask_quit();
+            taskbar::restore();
+            return taskbar::show();
+        }
+        ["--version"] => return say(concat!("Taranga ", env!("CARGO_PKG_VERSION"), "\n")),
+        _ => return say(HELP),
+    }
+    std::panic::set_hook(Box::new(|info| {
+        store::write("crash.txt", &format!("Taranga {}\n{info}\n", env!("CARGO_PKG_VERSION")));
+    }));
+    unsafe {
+        // One copy at a time. The handle stays open until we end.
+        let one = CreateMutexW(None, false, w!("Local\\TarangaIsRunning"));
+        if one.is_err() || GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
+        }
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    }
+    // In case an earlier copy and its guard were both killed.
+    taskbar::restore();
+    if let Err(e) = run() {
+        store::write("crash.txt", &format!("Could not start: {e}\n"));
+    }
+    taskbar::restore();
+}
+
+fn say(text: &str) {
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+    print!("{text}");
+}
+
+fn ask_quit() {
+    unsafe {
+        if let Ok(h) = FindWindowW(CLASS, w!("Taranga Dock")) {
+            let _ = PostMessageW(Some(h), WM_ASK_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Windows that appear, vanish or come to the front end up here. The work is put off a
+/// moment, because these events come in bursts.
+unsafe extern "system" fn window_event(
+    _: HWINEVENTHOOK,
+    event: u32,
+    h: HWND,
+    object: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    if object != OBJID_WINDOW.0 || child != 0 || h.is_invalid() {
+        return;
+    }
+    if event != EVENT_SYSTEM_FOREGROUND && GetAncestor(h, GA_ROOT) != h && event != EVENT_OBJECT_DESTROY {
+        return;
+    }
+    // Not restarted by later events, or a busy program could put it off for ever.
+    if !PENDING.swap(true, Ordering::Relaxed) {
+        SetTimer(Some(HWND(DOCK.load(Ordering::Relaxed))), REFRESH, 60, None);
+    }
+}
+
+static PENDING: AtomicBool = AtomicBool::new(false);
+static DOCK: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+struct App {
+    cx: Cx,
+    dock: Dock,
+    bar: Bar,
+    finder: Finder,
+    fullscreen: bool,
+    quit: bool,
+}
+
+fn run() -> Result<()> {
+    win::register()?;
+    let mut dock = Dock::new()?;
+    DOCK.store(dock.surf.hwnd.0, Ordering::Relaxed);
+    let bar = Bar::new()?;
+    let finder = Finder::new()?;
+    let mut cfg = store::load_config();
+    if cfg.pins.is_none() {
+        cfg.pins = Some(apps::first_pins());
+        store::save_config(&cfg);
+    }
+    let workers = Workers::start(dock.surf.hwnd);
+    let cx = Cx::new(cfg, workers);
+    if cx.cfg.hide_taskbar {
+        taskbar::hide();
+    }
+    dock.dirty = true;
+    let mut app = App { cx, dock, bar, finder, fullscreen: false, quit: false };
+    app.bar.login = login(None);
+    app.arrange();
+    app.refresh();
+    app.tick();
+
+    unsafe {
+        let hot = MOD_NOREPEAT | MOD_ALT;
+        let hwnd = Some(app.dock.surf.hwnd);
+        if RegisterHotKey(hwnd, HOTKEY, hot, VK_SPACE.0 as u32).is_err() {
+            // Another launcher has Alt+Space.
+            let _ = RegisterHotKey(hwnd, HOTKEY, hot | MOD_CONTROL, VK_SPACE.0 as u32);
+        }
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        for (a, b) in [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ] {
+            SetWinEventHook(a, b, None, Some(window_event), 0, 0, flags);
+        }
+    }
+    app.run();
+    Ok(())
+}
+
+impl App {
+    fn run(&mut self) {
+        let mut last = Instant::now();
+        let mut moving = false;
+        loop {
+            let mut msg = MSG::default();
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            while let Some(e) = win::next() {
+                self.handle(e);
+            }
+            if self.quit {
+                break;
+            }
+            // After a rest the clock starts at one ordinary frame, not at the whole rest.
+            let now = Instant::now();
+            let dt = if moving { (now - last).as_secs_f32().min(0.1) } else { 1.0 / 120.0 };
+            last = now;
+            let d = self.dock.step(dt, &mut self.cx);
+            let b = self.bar.step(dt, &self.cx);
+            let f = self.finder.step(dt, &self.cx);
+            if !self.fullscreen {
+                if d || self.dock.dirty {
+                    self.dock.paint(&mut self.cx);
+                    self.dock.surf.show(true);
+                }
+                if self.cx.cfg.menu_bar && (b || self.bar.dirty) {
+                    self.bar.paint(&mut self.cx);
+                    self.bar.surf.show(true);
+                }
+            }
+            if self.finder.surf.visible && (f || self.finder.dirty) {
+                self.finder.paint(&mut self.cx);
+            }
+            moving = d || b || f;
+            if moving {
+                // Wait until the screen has taken this frame.
+                let t = Instant::now();
+                let ok = unsafe { DwmFlush() }.is_ok();
+                if !ok || t.elapsed() < Duration::from_micros(500) && now.elapsed() < Duration::from_millis(3)
+                {
+                    std::thread::sleep(Duration::from_millis(6));
+                }
+            } else {
+                // Nothing to do: sleep until something happens.
+                unsafe {
+                    MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
+            }
+        }
+        // Give edges back before the taskbar returns.
+        self.dock.edge.release();
+        self.bar.edge.release();
+    }
+
+    fn handle(&mut self, e: Event) {
+        let (dock, bar, find) = (self.dock.surf.hwnd, self.bar.surf.hwnd, self.finder.surf.hwnd);
+        match e {
+            Event::Move(h, x, _) if h == dock => self.dock.moved(x),
+            Event::Move(h, x, _) if h == bar => self.bar.moved(x),
+            Event::Move(h, x, y) if h == find => self.finder.moved(&self.cx, x, y),
+            Event::Leave(h) if h == dock => self.dock.left(),
+            Event::Leave(h) if h == bar => self.bar.left(),
+            Event::Click(h, x, _) if h == dock => self.dock.click(x),
+            Event::Click(h, x, _) | Event::Menu(h, x, _) if h == bar => {
+                if let Some(a) = self.bar.click(&self.cx, x) {
+                    self.act(a);
+                }
+            }
+            Event::Click(h, x, y) if h == find => self.finder.click(&self.cx, x, y),
+            Event::Menu(h, x, _) if h == dock => {
+                let act = self.dock.menu(&mut self.cx, x);
+                self.dock.left();
+                self.refresh();
+                if let Some(a) = act {
+                    self.act(a);
+                }
+            }
+            Event::Middle(h, x, _) if h == dock => self.dock.new_window(x),
+            Event::Wheel(h, by) if h == bar => self.bar.wheel(&self.cx, by),
+            Event::Key(k) => self.finder.key(k),
+            Event::Char(c) => self.finder.char(c),
+            Event::Blur(h) if h == find => self.finder.blurred(),
+            Event::Hotkey => self.act(Act::Search),
+            Event::Timer(REFRESH) => {
+                unsafe {
+                    let _ = KillTimer(Some(dock), REFRESH);
+                }
+                self.refresh();
+            }
+            Event::Timer(CLOCK) => self.tick(),
+            Event::Timer(finder::CARET) => self.finder.blink(),
+            Event::Wake => self.news(),
+            Event::EdgeMoved => self.arrange(),
+            Event::Fullscreen => self.refresh(),
+            Event::Display => self.look(),
+            // One change of theme or wallpaper sends many of these.
+            Event::Look => unsafe {
+                SetTimer(Some(dock), LOOK, 300, None);
+            },
+            Event::Timer(LOOK) => {
+                unsafe {
+                    let _ = KillTimer(Some(dock), LOOK);
+                }
+                self.look();
+            }
+            Event::TaskbarCreated => {
+                self.dock.edge.forget();
+                self.bar.edge.forget();
+                if self.cx.cfg.hide_taskbar {
+                    taskbar::hide();
+                }
+                self.arrange();
+            }
+            Event::Quit => self.quit = true,
+            _ => {}
+        }
+    }
+
+    fn news(&mut self) {
+        while let Ok(n) = self.cx.workers.news.try_recv() {
+            match n {
+                News::Icon(target, img) => {
+                    self.cx.icon_ready(target, img);
+                    self.dock.dirty = true;
+                    self.finder.dirty = true;
+                }
+                News::Backdrop(b) => {
+                    self.cx.back = b;
+                    self.dock.reglass(&self.cx);
+                    self.bar.reglass(&self.cx);
+                }
+                News::Apps(a) => self.finder.set_apps(a),
+                News::Files(f) => self.finder.set_files(f),
+                News::Status(s) => {
+                    self.bar.status = s;
+                    self.bar.dirty = true;
+                }
+            }
+        }
+    }
+
+    /// Put the windows where they belong.
+    fn arrange(&mut self) {
+        self.bar.place(&self.cx);
+        self.dock.place(&mut self.cx);
+    }
+
+    fn look(&mut self) {
+        self.cx.look();
+        self.arrange();
+    }
+
+    /// Look again at which programs are open and which is in front.
+    fn refresh(&mut self) {
+        PENDING.store(false, Ordering::Relaxed);
+        let front = unsafe { GetForegroundWindow() };
+        let active = (!front.is_invalid()).then_some(front);
+        self.dock.update(&mut self.cx, apps::running(), active);
+        // Our own menus and search keep the name of the program behind them.
+        if let Some(target) = active.and_then(apps::target_of) {
+            let name = self.cx.names.get(&target);
+            if self.bar.app != name {
+                self.bar.app = name;
+                self.bar.dirty = true;
+            }
+        }
+        if self.cx.cfg.hide_taskbar && !self.quit {
+            taskbar::keep_hidden();
+        }
+        self.set_fullscreen(active.is_some_and(|h| self.covers_screen(h)));
+        if self.fullscreen {
+            // A window can leave full screen without telling anyone.
+            unsafe {
+                SetTimer(Some(self.dock.surf.hwnd), REFRESH, 1000, None);
+            }
+        }
+        if !self.finder.open {
+            let used: Vec<String> = self.dock.targets().map(String::from).collect();
+            self.cx.keep_icons(|k| used.iter().any(|u| u == k));
+        }
+    }
+
+    /// Is this a video or game over the whole main screen?
+    fn covers_screen(&self, h: HWND) -> bool {
+        unsafe {
+            let mut class = [0u16; 32];
+            let n = GetClassNameW(h, &mut class) as usize;
+            let desktop = ["Progman", "WorkerW", "#32769"].contains(&win::from_wide(&class[..n]).as_str());
+            let mut r = RECT::default();
+            let caption = GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+            !desktop && !caption && GetWindowRect(h, &mut r).is_ok() && r == self.cx.screen
+        }
+    }
+
+    fn set_fullscreen(&mut self, on: bool) {
+        if on == self.fullscreen {
+            return;
+        }
+        self.fullscreen = on;
+        if on {
+            self.dock.surf.show(false);
+            self.bar.surf.show(false);
+        } else {
+            self.dock.dirty = true;
+            self.bar.dirty = true;
+        }
+    }
+
+    /// The clock moves on; come back when the next minute starts.
+    fn tick(&mut self) {
+        self.bar.dirty = true;
+        unsafe {
+            let t = windows::Win32::System::SystemInformation::GetLocalTime();
+            let gone = t.wSecond as u32 * 1000 + t.wMilliseconds as u32;
+            SetTimer(Some(self.dock.surf.hwnd), CLOCK, 60_050 - gone.min(59_999), None);
+        }
+    }
+
+    fn act(&mut self, a: Act) {
+        let c = &mut self.cx.cfg;
+        match a {
+            Act::Search => return self.finder.toggle(&mut self.cx),
+            Act::AutoHide => c.auto_hide = !c.auto_hide,
+            Act::Magnify => c.magnify = if c.magnify > 1.0 { 1.0 } else { 1.7 },
+            Act::Clock24 => c.clock_24h = !c.clock_24h,
+            Act::HideTaskbar => {
+                c.hide_taskbar = !c.hide_taskbar;
+                if c.hide_taskbar {
+                    taskbar::hide()
+                } else {
+                    taskbar::restore()
+                }
+            }
+            Act::Login => {
+                self.bar.login = login(Some(!self.bar.login));
+                return;
+            }
+            Act::EditSettings => {
+                if let Some(p) = store::path(store::CONFIG) {
+                    apps::run("notepad.exe", &format!("\"{}\"", p.display()));
+                }
+                return;
+            }
+            Act::Lock => {
+                let _ = unsafe { LockWorkStation() };
+                return;
+            }
+            Act::Sleep => {
+                let _ = unsafe { SetSuspendState(false, false, false) };
+                return;
+            }
+            Act::Restart => return power("Restart", "/r"),
+            Act::ShutDown => return power("Shut down", "/s"),
+            Act::Quit => {
+                self.quit = true;
+                return;
+            }
+        }
+        store::save_config(&self.cx.cfg);
+        self.bar.dirty = true;
+        self.arrange();
+    }
+}
+
+fn power(what: &str, flag: &str) {
+    let text = wide(&format!("{what} this computer now? Programs may ask you to save your work."));
+    let title = wide(what);
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND,
+        )
+    };
+    if answer == IDOK {
+        // Without /f, so a program with unsaved work can still stop it.
+        apps::run("shutdown.exe", &format!("{flag} /t 0"));
+    }
+}
+
+/// Whether we start with Windows; `set` changes it first.
+fn login(set: Option<bool>) -> bool {
+    unsafe {
+        match set {
+            Some(true) => {
+                let exe = std::env::current_exe().unwrap_or_default();
+                let line = wide(&format!("\"{}\"", exe.display()));
+                let size = line.len() as u32 * 2;
+                let _ =
+                    RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(line.as_ptr().cast()), size);
+            }
+            Some(false) => {
+                let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
+            }
+            None => {}
+        }
+        RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, None, None).is_ok()
+    }
+}
