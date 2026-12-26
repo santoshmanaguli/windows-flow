@@ -67,6 +67,13 @@ impl List {
     pub fn tick(self, a: Act, text: &str, on: bool) -> Self {
         self.add(a as usize, text, on)
     }
+    pub fn tick_if(self, there: bool, a: Act, text: &str, on: bool) -> Self {
+        if there {
+            self.tick(a, text, on)
+        } else {
+            self
+        }
+    }
     pub fn note(self, text: &str) -> Self {
         self.add(NOTE, text, false)
     }

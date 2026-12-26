@@ -29,6 +29,8 @@ mod taskbar;
 #[cfg(windows)]
 mod text;
 #[cfg(windows)]
+mod update;
+#[cfg(windows)]
 mod wifi;
 #[cfg(windows)]
 mod win;

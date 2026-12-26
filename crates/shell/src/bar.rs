@@ -6,6 +6,7 @@ use crate::{
     glyph,
     menu::{At, List},
     taskbar::Edge,
+    update,
     wifi::Found,
     win::{from_wide, Surface},
     worker::{Sound, Status},
@@ -51,6 +52,8 @@ pub struct Bar {
     pub status: Status,
     pub app: String,
     pub login: bool,
+    /// A newer version that waits for a restart.
+    pub updated: Option<String>,
     /// None until the first look around.
     pub networks: Option<Found>,
     /// Windows of the program in front.
@@ -81,6 +84,7 @@ impl Bar {
             status: Status::default(),
             app: String::new(),
             login: false,
+            updated: None,
             networks: None,
             windows: Vec::new(),
             open: None,
@@ -395,6 +399,7 @@ impl Bar {
                 .tick(Act::HideTaskbar, "Hide Windows Taskbar", c.hide_taskbar)
                 .tick(Act::Clock24, "24-Hour Clock", c.clock_24h)
                 .tick(Act::Login, "Open at Login", self.login)
+                .tick_if(update::possible(), Act::AutoUpdate, "Update Automatically", c.auto_update)
                 .line()
                 .act(Act::Sleep, "Sleep")
                 .act(Act::Restart, "Restart\u{2026}")
@@ -404,6 +409,10 @@ impl Bar {
                 .hint("Win+L")
                 .line()
                 .act(Act::Quit, "Quit Taranga"),
+        };
+        let list = match (&self.updated, part) {
+            (Some(v), Part::Logo) => list.line().act(Act::FinishUpdate, &format!("Restart to Use {v}")),
+            _ => list,
         };
         let list = match (&c.mark, part) {
             (Some(_), Part::Logo) => list.line().act(Act::WaveMark, "Use the Wave Again"),

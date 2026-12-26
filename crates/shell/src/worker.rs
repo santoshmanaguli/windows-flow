@@ -3,7 +3,7 @@
 
 use crate::{
     apps::{self, take, APPS_FOLDER},
-    wifi,
+    update, wifi,
     win::{wide, WM_WAKE},
 };
 use std::{
@@ -81,6 +81,8 @@ pub struct Glasses {
 }
 
 pub enum News {
+    /// This version is in place and runs from the next start on.
+    Updated(String),
     Networks(wifi::Found),
     /// A picture was picked for the corner of the bar.
     Mark(String),
@@ -121,6 +123,7 @@ pub struct Workers {
     wall: Sender<Glass>,
     sound: Sender<Sound>,
     wifi: Sender<Option<String>>,
+    update: Sender<()>,
     post: Post,
 }
 
@@ -189,6 +192,13 @@ impl Workers {
                     post.send(News::Networks(wifi::list()));
                 }
             }),
+            update: spawn(&post, |rx: Receiver<()>, post| {
+                for () in rx {
+                    if let Some(version) = update::fetch() {
+                        post.send(News::Updated(version));
+                    }
+                }
+            }),
             post: post.clone(),
         }
     }
@@ -201,6 +211,9 @@ impl Workers {
     }
     pub fn backdrop(&self, g: Glass) {
         let _ = self.wall.send(g);
+    }
+    pub fn update(&self) {
+        let _ = self.update.send(());
     }
     pub fn networks(&self) {
         let _ = self.wifi.send(None);

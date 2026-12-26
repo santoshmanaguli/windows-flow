@@ -145,8 +145,7 @@ fn start_guard() -> bool {
     if RUNS.load(Ordering::Relaxed) {
         return true;
     }
-    let Ok(me) = std::env::current_exe() else { return false };
-    Command::new(me)
+    Command::new(crate::update::home())
         .args(["--guard", &std::process::id().to_string()])
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()

@@ -7,4 +7,5 @@ pub mod calc;
 pub mod config;
 pub mod dock;
 pub mod motion;
+pub mod release;
 pub mod search;

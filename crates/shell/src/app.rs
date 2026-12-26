@@ -9,7 +9,9 @@ use crate::{
     finder::{self, Finder},
     menu::Menu,
     panel::Panel,
-    store, taskbar, wifi,
+    store, taskbar,
+    update::{self, VERSION},
+    wifi,
     wifi::Found,
     win::{self, wide, Event, CLASS, WM_ASK_QUIT},
     worker::{News, Sound, Workers},
@@ -29,7 +31,8 @@ use windows::{
             Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY},
         },
         System::{
-            Com::*, Console::*, Power::SetSuspendState, Registry::*, Shutdown::LockWorkStation, Threading::*,
+            Com::*, Console::*, Power::SetSuspendState, Registry::*, Shutdown::LockWorkStation,
+            SystemInformation::GetTickCount, Threading::*,
         },
         UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
@@ -41,6 +44,10 @@ const LOOK: usize = 3;
 const BORDER: usize = 4;
 const FIT: usize = 5;
 const MOVE: usize = 6;
+const UPDATE: usize = 7;
+const QUIET: usize = 8;
+/// Between two looks for a new version, in milliseconds.
+const UPDATE_EVERY: u32 = 3 * 60 * 60 * 1000;
 const HOTKEY: i32 = 1;
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const NAME: PCWSTR = w!("Taranga");
@@ -57,6 +64,7 @@ pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => {}
+        ["--after", pid] => update::wait_for(pid.parse().unwrap_or(0)),
         ["--guard", pid] => return taskbar::guard(pid.parse().unwrap_or(0)),
         ["--quit"] => return ask_quit(),
         ["--restore"] => {
@@ -64,11 +72,12 @@ pub fn main() {
             taskbar::restore();
             return taskbar::show();
         }
-        ["--version"] => return say(concat!("Taranga ", env!("CARGO_PKG_VERSION"), "\n")),
+        ["--version"] => return say(&format!("Taranga {VERSION}\n")),
         _ => return say(HELP),
     }
+    update::home();
     std::panic::set_hook(Box::new(|info| {
-        store::write("crash.txt", &format!("Taranga {}\n{info}\n", env!("CARGO_PKG_VERSION")));
+        store::write("crash.txt", &format!("Taranga {}\n{info}\n", VERSION));
     }));
     unsafe {
         // One copy at a time. The handle stays open until we end.
@@ -202,6 +211,12 @@ fn run() -> Result<()> {
     app.arrange();
     app.refresh();
     app.tick();
+    if update::possible() {
+        // Not in the rush of starting up.
+        unsafe {
+            SetTimer(Some(app.dock.surf.hwnd), UPDATE, 20_000, None);
+        }
+    }
 
     unsafe {
         let hot = MOD_NOREPEAT | MOD_ALT;
@@ -458,6 +473,25 @@ impl App {
                     self.refresh();
                 }
             }
+            Event::Timer(UPDATE) => {
+                unsafe {
+                    SetTimer(Some(dock), UPDATE, UPDATE_EVERY, None);
+                }
+                if self.cx.cfg.auto_update && self.bar.updated.is_none() {
+                    self.cx.workers.update();
+                }
+            }
+            // A new version is in place. Change to it when nobody would see.
+            Event::Timer(QUIET) => {
+                let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+                let idle = unsafe {
+                    let _ = GetLastInputInfo(&mut last);
+                    GetTickCount().wrapping_sub(last.dwTime)
+                };
+                if idle > 90_000 && !self.fullscreen && !self.immersive {
+                    self.act(Act::FinishUpdate);
+                }
+            }
             Event::Timer(FIT) => {
                 unsafe {
                     let _ = KillTimer(Some(dock), FIT);
@@ -573,6 +607,12 @@ impl App {
                     self.cx.cfg.mark = Some(path);
                     store::save_config(&self.cx.cfg);
                     self.bar.dirty = true;
+                }
+                News::Updated(version) => {
+                    self.bar.updated = Some(version);
+                    unsafe {
+                        SetTimer(Some(self.dock.surf.hwnd), QUIET, 30_000, None);
+                    }
                 }
                 News::Maximised => self.refresh(),
                 News::Detail(media, display) => self.panel.detail(&self.cx, media, display),
@@ -792,6 +832,16 @@ impl App {
             Act::Downloads => return apps::open(apps::DOWNLOADS),
             Act::Wallpaper => return apps::open("ms-settings:personalization-background"),
             Act::ChooseMark => return self.cx.workers.choose_mark(),
+            Act::AutoUpdate => {
+                c.auto_update = !c.auto_update;
+                if c.auto_update {
+                    self.cx.workers.update();
+                }
+            }
+            Act::FinishUpdate => {
+                self.quit = update::start_new();
+                return;
+            }
             Act::WaveMark => c.mark = None,
             Act::SystemSettings => return apps::open("ms-settings:"),
             Act::BatterySettings => return apps::open("ms-settings:batterysaver"),
@@ -863,13 +913,11 @@ impl App {
 fn about() {
     // On its own thread, so that the dock goes on moving behind it.
     std::thread::spawn(|| {
-        let text = concat!(
-            "Taranga ",
-            env!("CARGO_PKG_VERSION"),
-            "\n\nA dock, menu bar and search for Windows.\nFree and open source under the GPL, version 3.",
-            "\nText is set in Inter, under the SIL Open Font License."
+        let text = format!(
+            "Taranga {VERSION}\n\nA dock, menu bar and search for Windows.\nFree and open source under the GPL, version 3.\n\
+             Text is set in Inter, under the SIL Open Font License."
         );
-        let text = wide(text);
+        let text = wide(&text);
         unsafe {
             MessageBoxW(None, PCWSTR(text.as_ptr()), w!("About Taranga"), MB_OK | MB_SETFOREGROUND);
         }
@@ -918,7 +966,7 @@ fn login(set: Option<bool>) -> bool {
     unsafe {
         match set {
             Some(true) => {
-                let exe = std::env::current_exe().unwrap_or_default();
+                let exe = update::home();
                 let line = wide(&format!("\"{}\"", exe.display()));
                 let size = line.len() as u32 * 2;
                 let _ =

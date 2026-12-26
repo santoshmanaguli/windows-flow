@@ -21,6 +21,8 @@ pub struct Config {
     /// A picture for the top left corner instead of the wave.
     pub mark: Option<String>,
     pub search_files: bool,
+    /// Fetch new versions and change to them while nobody is at the computer.
+    pub auto_update: bool,
     /// None until the first run has filled the dock.
     pub pins: Option<Vec<String>>,
 }
@@ -37,6 +39,7 @@ impl Default for Config {
             clock_24h: false,
             mark: None,
             search_files: true,
+            auto_update: true,
             pins: None,
         }
     }
@@ -71,6 +74,7 @@ impl Config {
                 "clock_24h" => c.clock_24h = flag(c.clock_24h),
                 "mark" => c.mark = (!value.is_empty()).then(|| value.to_string()),
                 "search_files" => c.search_files = flag(c.search_files),
+                "auto_update" => c.auto_update = flag(c.auto_update),
                 "pins_set" => {
                     c.pins.get_or_insert_with(Vec::new);
                 }
@@ -88,7 +92,8 @@ impl Config {
              \n# Maximised windows use the whole screen, dock and bar come at its edges\nfull_screen = {}\n\
              \n# Windows taskbar: true hides it while Taranga runs\nhide_taskbar = {}\n\
              \n# Menu bar\nmenu_bar = {}\nclock_24h = {}\n# A picture for the top left corner; empty is the wave\nmark = {}\n\
-             \n# Search file names in Desktop, Documents and Downloads\nsearch_files = {}\n",
+             \n# Search file names in Desktop, Documents and Downloads\nsearch_files = {}\n\
+             \n# Fetch new versions from GitHub\nauto_update = {}\n",
             self.icon_size,
             self.magnify,
             self.auto_hide,
@@ -98,6 +103,7 @@ impl Config {
             self.clock_24h,
             self.mark.as_deref().unwrap_or(""),
             self.search_files,
+            self.auto_update,
         );
         if let Some(pins) = &self.pins {
             s.push_str("\n# Pinned apps, left to right\npins_set = true\n");
