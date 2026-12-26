@@ -254,6 +254,10 @@ impl Panel {
             return None;
         }
         let place = match self.at(cx, x, y)? {
+            Part::Net => {
+                self.close(cx);
+                return Some(Act::WifiMenu);
+            }
             Part::Dark => return Some(Act::Dark),
             Part::Dock => return Some(Act::AutoHide),
             Part::Taskbar => return Some(Act::HideTaskbar),
@@ -266,7 +270,6 @@ impl Panel {
                 return None;
             }
             Part::Media | Part::Sound | Part::Display => return None,
-            Part::Net => "ms-availablenetworks:",
             Part::Bluetooth => "ms-settings:bluetooth",
             Part::Cast => "ms-settings-connectabledevices:devicediscovery",
             Part::Focus => "ms-settings:quiethours",

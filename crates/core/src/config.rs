@@ -1,6 +1,10 @@
 //! Settings: a small text file of `key = value` lines that people can edit.
 //! Anything it does not understand is ignored, so a typo never stops the program.
 
+/// Smallest and largest dock icons, in logical pixels.
+pub const ICON_MIN: f32 = 24.0;
+pub const ICON_MAX: f32 = 96.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     /// Icon size at rest, in logical pixels.
@@ -8,9 +12,14 @@ pub struct Config {
     /// Size of the icon under the pointer compared to rest; 1.0 is off.
     pub magnify: f32,
     pub auto_hide: bool,
+    /// A maximised window gets the whole screen; dock and bar come when the pointer
+    /// touches their edge.
+    pub full_screen: bool,
     pub hide_taskbar: bool,
     pub menu_bar: bool,
     pub clock_24h: bool,
+    /// A picture for the top left corner instead of the wave.
+    pub mark: Option<String>,
     pub search_files: bool,
     /// None until the first run has filled the dock.
     pub pins: Option<Vec<String>>,
@@ -22,9 +31,11 @@ impl Default for Config {
             icon_size: 48.0,
             magnify: 1.7,
             auto_hide: false,
+            full_screen: true,
             hide_taskbar: false,
             menu_bar: true,
             clock_24h: false,
+            mark: None,
             search_files: true,
             pins: None,
         }
@@ -51,12 +62,14 @@ impl Config {
                 _ => old,
             };
             match key.trim() {
-                "icon_size" => c.icon_size = number(c.icon_size, 24.0, 96.0),
+                "icon_size" => c.icon_size = number(c.icon_size, ICON_MIN, ICON_MAX),
                 "magnify" => c.magnify = number(c.magnify, 1.0, 2.5),
                 "auto_hide" => c.auto_hide = flag(c.auto_hide),
+                "full_screen" => c.full_screen = flag(c.full_screen),
                 "hide_taskbar" => c.hide_taskbar = flag(c.hide_taskbar),
                 "menu_bar" => c.menu_bar = flag(c.menu_bar),
                 "clock_24h" => c.clock_24h = flag(c.clock_24h),
+                "mark" => c.mark = (!value.is_empty()).then(|| value.to_string()),
                 "search_files" => c.search_files = flag(c.search_files),
                 "pins_set" => {
                     c.pins.get_or_insert_with(Vec::new);
@@ -72,15 +85,18 @@ impl Config {
         let mut s = format!(
             "# Taranga settings. Save the file, then restart Taranga.\n\
              \n# Dock\nicon_size = {}\nmagnify = {}\nauto_hide = {}\n\
+             \n# Maximised windows use the whole screen, dock and bar come at its edges\nfull_screen = {}\n\
              \n# Windows taskbar: true hides it while Taranga runs\nhide_taskbar = {}\n\
-             \n# Menu bar\nmenu_bar = {}\nclock_24h = {}\n\
+             \n# Menu bar\nmenu_bar = {}\nclock_24h = {}\n# A picture for the top left corner; empty is the wave\nmark = {}\n\
              \n# Search file names in Desktop, Documents and Downloads\nsearch_files = {}\n",
             self.icon_size,
             self.magnify,
             self.auto_hide,
+            self.full_screen,
             self.hide_taskbar,
             self.menu_bar,
             self.clock_24h,
+            self.mark.as_deref().unwrap_or(""),
             self.search_files,
         );
         if let Some(pins) = &self.pins {
@@ -102,6 +118,7 @@ mod tests {
         let c = Config {
             icon_size: 40.0,
             auto_hide: true,
+            mark: Some(r"D:\pictures\om.png".into()),
             pins: Some(vec![r"C:\a=b\x.exe".into(), "shell:AppsFolder\\X!App".into()]),
             ..Config::default()
         };

@@ -3,7 +3,7 @@
 use crate::{
     apps::Names,
     text::Text,
-    worker::{Glass, Glasses, Workers},
+    worker::{Glass, Glasses, Workers, PICTURE},
 };
 use std::{collections::HashMap, rc::Rc};
 use taranga_core::config::Config;
@@ -33,6 +33,19 @@ pub enum Act {
     AutoHide,
     Magnify,
     HideTaskbar,
+    Calendar,
+    WifiMenu,
+    WifiFlyout,
+    WifiSettings,
+    LocationSettings,
+    Explorer,
+    Downloads,
+    Wallpaper,
+    ChooseMark,
+    WaveMark,
+    FullScreen,
+    Larger,
+    Smaller,
     Clock24,
     Login,
     Dark,
@@ -53,7 +66,20 @@ pub enum Act {
 impl Act {
     pub fn from_id(id: usize) -> Option<Act> {
         use Act::*;
-        const ALL: [Act; 25] = [
+        const ALL: [Act; 38] = [
+            Calendar,
+            WifiMenu,
+            WifiFlyout,
+            WifiSettings,
+            LocationSettings,
+            Explorer,
+            Downloads,
+            Wallpaper,
+            ChooseMark,
+            WaveMark,
+            FullScreen,
+            Larger,
+            Smaller,
             Search,
             Menu,
             Controls,
@@ -115,6 +141,8 @@ pub struct Cx {
     pub names: Names,
     pub workers: Workers,
     icons: HashMap<String, Icon>,
+    /// The size they were asked for, in real pixels.
+    icon_px: i32,
 }
 
 impl Cx {
@@ -135,6 +163,7 @@ impl Cx {
             names: Names::default(),
             workers,
             icons: HashMap::new(),
+            icon_px: 0,
         };
         cx.look();
         cx
@@ -221,14 +250,28 @@ impl Cx {
         c.rim(r, round, line, Color::WHITE.alpha(top), Color::WHITE.alpha(bottom));
     }
 
+    fn icon_px(&self) -> i32 {
+        let most = self.cfg.icon_size * self.cfg.magnify * self.scale;
+        (most.clamp(48.0, 256.0) as u32).next_power_of_two() as i32
+    }
+
+    /// The dock grew or shrank: get icons that are sharp at the new size. The old ones
+    /// stay until the new ones are here.
+    pub fn refit_icons(&mut self) {
+        let px = self.icon_px();
+        if std::mem::replace(&mut self.icon_px, px) != px {
+            for target in self.icons.keys() {
+                self.workers.icon(target, px);
+            }
+        }
+    }
+
     /// The program's own icon as Windows has it. The first question sends for it.
     fn icon(&mut self, target: &str) -> Icon {
         if let Some(i) = self.icons.get(target) {
             return i.clone();
         }
-        let most = self.cfg.icon_size * self.cfg.magnify * self.scale;
-        let size = (most.clamp(48.0, 256.0) as u32).next_power_of_two() as i32;
-        self.workers.icon(target, size);
+        self.workers.icon(target, self.icon_px());
         self.icons.insert(target.to_string(), Icon::Coming);
         Icon::Coming
     }
@@ -236,7 +279,19 @@ impl Cx {
         self.icons.insert(target, img.map_or(Icon::Missing, |i| Icon::Here(Rc::new(i))));
     }
     pub fn keep_icons(&mut self, wanted: impl Fn(&str) -> bool) {
-        self.icons.retain(|k, _| wanted(k));
+        self.icons.retain(|k, _| k.starts_with(PICTURE) || wanted(k));
+    }
+
+    /// Draw the person's own picture for the corner of the bar. Returns false if there is
+    /// none, or it cannot be read.
+    pub fn draw_mark(&mut self, c: &mut Canvas, r: Rect) -> bool {
+        let Some(path) = &self.cfg.mark else { return false };
+        match self.icon(&format!("{PICTURE}{path}")) {
+            Icon::Here(i) => c.image(&i, r, 1.0),
+            Icon::Coming => {}
+            Icon::Missing => return false,
+        }
+        true
     }
 
     /// Draw the icon of a program or file, unchanged. Only something that has none at all

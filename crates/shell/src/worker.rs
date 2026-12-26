@@ -3,6 +3,7 @@
 
 use crate::{
     apps::{self, take, APPS_FOLDER},
+    wifi,
     win::{wide, WM_WAKE},
 };
 use std::{
@@ -25,7 +26,10 @@ use windows::{
         Media::Audio::{Endpoints::IAudioEndpointVolume, *},
         Storage::FileSystem::*,
         System::{Com::*, Power::*, IO::DeviceIoControl},
-        UI::{Shell::*, WindowsAndMessaging::*},
+        UI::{
+            Shell::{Common::COMDLG_FILTERSPEC, *},
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -77,6 +81,11 @@ pub struct Glasses {
 }
 
 pub enum News {
+    Networks(wifi::Found),
+    /// A picture was picked for the corner of the bar.
+    Mark(String),
+    /// The window in front was maximised, or stopped being so.
+    Maximised,
     Icon(String, Option<Image>),
     Glass(Box<Glasses>),
     Detail(Media, Option<u8>),
@@ -111,6 +120,8 @@ pub struct Workers {
     index: Sender<bool>,
     wall: Sender<Glass>,
     sound: Sender<Sound>,
+    wifi: Sender<Option<String>>,
+    post: Post,
 }
 
 /// Sends news and wakes the main loop.
@@ -165,6 +176,20 @@ impl Workers {
                 }
             }),
             sound: spawn(&post, watch),
+            wifi: spawn(&post, |rx: Receiver<Option<String>>, post| {
+                for join in rx {
+                    if let Some(profile) = join {
+                        wifi::join(&profile);
+                        continue;
+                    }
+                    // What Windows knows already, then what a fresh look finds.
+                    post.send(News::Networks(wifi::list()));
+                    wifi::scan();
+                    std::thread::sleep(Duration::from_millis(2500));
+                    post.send(News::Networks(wifi::list()));
+                }
+            }),
+            post: post.clone(),
         }
     }
 
@@ -177,6 +202,34 @@ impl Workers {
     pub fn backdrop(&self, g: Glass) {
         let _ = self.wall.send(g);
     }
+    pub fn networks(&self) {
+        let _ = self.wifi.send(None);
+    }
+    pub fn join(&self, profile: &str) {
+        let _ = self.wifi.send(Some(profile.to_string()));
+    }
+
+    /// Let the person pick a picture for the corner of the bar.
+    pub fn choose_mark(&self) {
+        let post = self.post.clone();
+        std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let ask = || -> Result<Option<String>> {
+                let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+                d.SetTitle(w!("Choose a picture for the menu bar"))?;
+                d.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Pictures"),
+                    pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.gif"),
+                }])?;
+                d.Show(None)?;
+                Ok(take(d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?))
+            };
+            if let Ok(Some(path)) = ask() {
+                post.send(News::Mark(path));
+            }
+        });
+    }
+
     pub fn sound(&self, s: Sound) {
         let _ = self.sound.send(s);
     }
@@ -184,7 +237,13 @@ impl Workers {
 
 // ---- icons
 
+/// Icons asked for under this prefix are pictures from a file.
+pub const PICTURE: &str = "picture:";
+
 fn icon(target: &str, size: i32) -> Option<Image> {
+    if let Some(path) = target.strip_prefix(PICTURE) {
+        return picture(path, 128).ok();
+    }
     let target = &apps::icon_source(target);
     shell_icon(target, size).ok().or_else(|| file_icon(&apps::resolve(target), size))
 }
@@ -282,6 +341,37 @@ fn trim(w: i32, h: i32, px: Vec<u32>) -> Image {
         }
     }
     Image::new(side, side, cut)
+}
+
+/// A picture file, made to fit a square.
+fn picture(path: &str, side: i32) -> Result<Image> {
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let path = wide(path);
+        let how = WICDecodeMetadataCacheOnDemand;
+        let file = f.CreateDecoderFromFilename(PCWSTR(path.as_ptr()), None, GENERIC_READ, how)?;
+        let frame = file.GetFrame(0)?;
+        let (mut iw, mut ih) = (0, 0);
+        frame.GetSize(&mut iw, &mut ih)?;
+        let fit = side as f32 / iw.max(ih).max(1) as f32;
+        let w = ((iw as f32 * fit) as i32).clamp(1, side);
+        let h = ((ih as f32 * fit) as i32).clamp(1, side);
+        let conv = f.CreateFormatConverter()?;
+        let format = &GUID_WICPixelFormat32bppPBGRA as *const GUID;
+        let palette = WICBitmapPaletteTypeCustom;
+        conv.Initialize(&frame, format, WICBitmapDitherTypeNone, None, 0.0, palette)?;
+        let scaler = f.CreateBitmapScaler()?;
+        scaler.Initialize(&conv, w as u32, h as u32, WICBitmapInterpolationModeFant)?;
+        let mut bytes = vec![0u8; (w * h * 4) as usize];
+        scaler.CopyPixels(std::ptr::null(), w as u32 * 4, &mut bytes)?;
+        let mut px = vec![0u32; (side * side) as usize];
+        let (ox, oy) = ((side - w) / 2, (side - h) / 2);
+        for (i, b) in bytes.chunks_exact(4).enumerate() {
+            let (x, y) = (i as i32 % w + ox, i as i32 / w + oy);
+            px[(y * side + x) as usize] = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        }
+        Ok(Image::new(side, side, px))
+    }
 }
 
 // ---- wallpaper
@@ -447,8 +537,14 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<Entry>, want: &dyn Fn(&Path) -> bo
 // ---- battery, network, sound
 
 fn watch(rx: Receiver<Sound>, post: Post) {
-    let (mut last, mut detail, mut told) = (None, false, None);
+    let (mut last, mut detail, mut told, mut big) = (None, false, None, None);
     loop {
+        // Windows tells of this by itself, but an event can be missed.
+        let front = unsafe { GetForegroundWindow() };
+        let now = (front.0 as isize, unsafe { IsZoomed(front) }.as_bool());
+        if big.replace(now).is_some_and(|was| was != now) {
+            post.send(News::Maximised);
+        }
         let now = status();
         if last != Some(now) {
             last = Some(now);

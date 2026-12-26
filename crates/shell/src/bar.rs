@@ -1,29 +1,31 @@
 //! The menu bar: words and symbols straight on the wallpaper, with no bar behind them.
 
 use crate::{
-    apps,
+    calendar,
     cx::{Act, Cx, Material},
     glyph,
     menu::{At, List},
     taskbar::Edge,
+    wifi::Found,
     win::{from_wide, Surface},
     worker::{Sound, Status},
 };
 use taranga_core::motion::Spring;
 use taranga_paint::{logo, Color, Rect};
 use windows::{
-    core::{w, Result, PCWSTR},
+    core::{w, Result},
     Win32::{
-        Foundation::{HWND, RECT},
-        Globalization::*,
+        Foundation::{HWND, POINT, RECT},
         System::SystemInformation::GetLocalTime,
-        UI::WindowsAndMessaging::{GetWindowRect, GetWindowTextW, IsIconic},
+        UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, GetWindowTextW, IsIconic},
     },
 };
 
 pub const HEIGHT: f32 = 28.0;
 /// Menu ids of the windows of the program in front.
 pub const WINDOWS: usize = 300;
+/// Menu ids of the networks around.
+pub const NETWORKS: usize = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Part {
@@ -39,7 +41,7 @@ pub enum Part {
 
 impl Part {
     fn has_menu(self) -> bool {
-        matches!(self, Part::Logo | Part::App | Part::Window | Part::Battery)
+        matches!(self, Part::Logo | Part::App | Part::Window | Part::Battery | Part::Net)
     }
 }
 
@@ -49,6 +51,8 @@ pub struct Bar {
     pub status: Status,
     pub app: String,
     pub login: bool,
+    /// None until the first look around.
+    pub networks: Option<Found>,
     /// Windows of the program in front.
     pub windows: Vec<HWND>,
     /// The part whose menu or panel is open.
@@ -59,6 +63,12 @@ pub struct Bar {
     pos: (i32, i32),
     /// A window reaches under the bar; then it needs glass to stay readable.
     covered: bool,
+    /// A maximised window has the screen; stay away until called.
+    immersive: bool,
+    shown: Spring,
+    over: bool,
+    /// Seconds since there was a reason to stay.
+    away: f32,
     pub dirty: bool,
 }
 
@@ -71,6 +81,7 @@ impl Bar {
             status: Status::default(),
             app: String::new(),
             login: false,
+            networks: None,
             windows: Vec::new(),
             open: None,
             parts: Vec::new(),
@@ -78,6 +89,10 @@ impl Bar {
             glow: Spring::new(0.0, 0.16, 1.0),
             pos: (0, 0),
             covered: false,
+            immersive: false,
+            shown: Spring::new(1.0, 0.26, 1.0),
+            over: false,
+            away: 0.0,
             dirty: true,
         })
     }
@@ -88,7 +103,13 @@ impl Bar {
             self.surf.show(false);
             return;
         }
-        let r: RECT = self.edge.hold(cx.screen, (HEIGHT * cx.scale).round() as i32);
+        let high = (HEIGHT * cx.scale).round() as i32;
+        let r = if self.immersive {
+            self.edge.release();
+            RECT { bottom: cx.screen.top + high, ..cx.screen }
+        } else {
+            self.edge.hold(cx.screen, high)
+        };
         self.surf.resize(r.right - r.left, r.bottom - r.top);
         self.pos = (r.left, r.top);
         self.dirty = true;
@@ -115,10 +136,40 @@ impl Bar {
     }
 
     pub fn step(&mut self, dt: f32, cx: &Cx) -> bool {
+        // A pointer that stands still where the bar came out sends no message.
+        let near = self.immersive && !self.over && self.shown.target > 0.5 && {
+            let mut p = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut p) };
+            p.y < self.pos.1 + self.surf.h && (self.pos.0..self.pos.0 + self.surf.w).contains(&p.x)
+        };
+        let known = self.over || self.open.is_some();
+        let stay = !self.immersive || known || near;
+        self.away = if stay { 0.0 } else { self.away + dt };
+        self.shown.target =
+            if stay && (!self.immersive || self.shown.target > 0.5) || self.away < 0.35 { 1.0 } else { 0.0 };
+        let waiting = self.immersive && !known && self.shown.target > 0.5;
         if cx.calm {
             self.glow.snap(self.glow.target);
+            self.shown.snap(self.shown.target);
         }
-        self.glow.step(dt)
+        self.glow.step(dt) | self.shown.step(dt) | waiting
+    }
+
+    /// Come out although the pointer is not on the bar yet.
+    pub fn call(&mut self) {
+        self.away = 0.0;
+        self.dirty = true;
+    }
+
+    pub fn set_immersive(&mut self, on: bool) {
+        self.immersive = on;
+        self.away = 1.0;
+        self.dirty = true;
+    }
+
+    /// Is any of the bar on the screen?
+    pub fn visible(&self) -> bool {
+        self.shown.value > 0.02
     }
 
     pub fn paint(&mut self, cx: &mut Cx) {
@@ -140,7 +191,9 @@ impl Bar {
             (Part::App, app.w as f32 + 20.0 * f),
             (Part::Window, window.w as f32 + 20.0 * f),
         ] {
-            let there = p == Part::Logo || !self.app.is_empty();
+            // The desktop has no window to minimise or move.
+            let there =
+                p == Part::Logo || !self.app.is_empty() && (p != Part::Window || !self.windows.is_empty());
             if there {
                 parts.push((p, slot(x, width)));
                 x += width;
@@ -183,7 +236,12 @@ impl Bar {
             c.rrect(*r, r.h / 2.0, ink.alpha(lit));
             let o = (r.x + r.w / 2.0, mid);
             match p {
-                Part::Logo => logo(&mut c, o, 15.0 * f, ink),
+                Part::Logo => {
+                    let own = Rect::new(o.0 - 9.0 * f, o.1 - 9.0 * f, 18.0 * f, 18.0 * f);
+                    if !cx.draw_mark(&mut c, own) {
+                        logo(&mut c, o, 15.0 * f, ink);
+                    }
+                }
                 Part::App => c.mask(&app, r.x + 10.0 * f, mid - app.h as f32 / 2.0, ink),
                 Part::Window => c.mask(&window, r.x + 10.0 * f, mid - window.h as f32 / 2.0, ink),
                 Part::Battery => glyph::battery(&mut c, o, f, s.battery.unwrap_or(0), s.charging, ink),
@@ -194,7 +252,9 @@ impl Bar {
             }
         }
         self.parts = parts;
-        self.surf.present(self.pos.0, self.pos.1, 1.0);
+        // It slides in from above the screen.
+        let up = ((1.0 - self.shown.value.clamp(0.0, 1.0)) * h) as i32;
+        self.surf.present(self.pos.0, self.pos.1 - up, 1.0);
         self.dirty = false;
     }
 
@@ -204,6 +264,7 @@ impl Bar {
     }
 
     pub fn moved(&mut self, x: i32) {
+        self.over = true;
         let now = self.at(x);
         if now != self.hot {
             self.dirty = true;
@@ -222,6 +283,7 @@ impl Bar {
     }
 
     pub fn left(&mut self) {
+        self.over = false;
         self.glow.target = 0.0;
         self.dirty = true;
         if self.glow.at_rest() {
@@ -231,17 +293,15 @@ impl Bar {
 
     pub fn click(&mut self, x: i32) -> Option<Act> {
         match self.at(x)? {
-            Part::Search => return Some(Act::Search),
-            Part::Controls => return Some(Act::Controls),
-            Part::Net => apps::open("ms-availablenetworks:"),
-            Part::Clock => apps::open("ms-actioncenter:"),
+            Part::Search => Some(Act::Search),
+            Part::Controls => Some(Act::Controls),
+            Part::Clock => Some(Act::Calendar),
             p => {
                 self.open = Some(p);
                 self.dirty = true;
-                return Some(Act::Menu);
+                Some(Act::Menu)
             }
         }
-        None
     }
 
     pub fn wheel(&mut self, cx: &Cx, by: i32) {
@@ -255,12 +315,43 @@ impl Bar {
         self.pos.1 + self.surf.h + (6.0 * cx.scale) as i32
     }
 
+    fn network_list(&self, l: List) -> List {
+        let l = l.note("Wi-Fi");
+        let l = match &self.networks {
+            None => l.note("Looking for networks\u{2026}"),
+            Some(Found::Nothing) => l.note("Wi-Fi is off or not there"),
+            Some(Found::NeedsLocation) => l
+                .note("Windows shows networks only with")
+                .note("Location switched on")
+                .act(Act::LocationSettings, "Location Settings\u{2026}"),
+            Some(Found::Networks(all)) => {
+                let mut l = l;
+                for (i, n) in all.iter().enumerate() {
+                    if i > 0 && all[i - 1].profile.is_some() && n.profile.is_none() {
+                        l = l.line().note("Other Networks");
+                    }
+                    l = l.add(NETWORKS + i, &n.name, n.joined).signal(n.bars, n.locked);
+                }
+                l
+            }
+        };
+        l.line()
+            .act(Act::WifiFlyout, "Join with Password\u{2026}")
+            .act(Act::WifiSettings, "Wi-Fi Settings\u{2026}")
+    }
+
     /// The menu of the part that was clicked last.
     pub fn menu(&self, cx: &Cx) -> (List, At) {
         let part = self.open.unwrap_or(Part::Logo);
         let l = List::default();
         let c = &cx.cfg;
         let list = match part {
+            Part::Net => self.network_list(l),
+            Part::App if self.windows.is_empty() => l
+                .act(Act::Explorer, "New File Explorer Window")
+                .act(Act::Downloads, "Open Downloads")
+                .line()
+                .act(Act::Wallpaper, "Change Wallpaper\u{2026}"),
             Part::App => l
                 .act(Act::HideApp, &format!("Hide {}", self.app))
                 .act(Act::HideOthers, "Hide Others")
@@ -270,7 +361,7 @@ impl Bar {
             Part::Window => {
                 let mut l = l
                     .act(Act::Minimize, "Minimise")
-                    .act(Act::Zoom, "Zoom")
+                    .act(Act::Zoom, "Maximise")
                     .line()
                     .act(Act::LeftHalf, "Move to Left Half")
                     .hint("Win+Left")
@@ -296,9 +387,11 @@ impl Bar {
                 .line()
                 .act(Act::SystemSettings, "Windows Settings\u{2026}")
                 .act(Act::EditSettings, "Taranga Settings File\u{2026}")
+                .act(Act::ChooseMark, "Choose Corner Picture\u{2026}")
                 .line()
                 .tick(Act::AutoHide, "Hide Dock Automatically", c.auto_hide)
                 .tick(Act::Magnify, "Dock Magnification", c.magnify > 1.0)
+                .tick(Act::FullScreen, "Full Screen When Maximised", c.full_screen)
                 .tick(Act::HideTaskbar, "Hide Windows Taskbar", c.hide_taskbar)
                 .tick(Act::Clock24, "24-Hour Clock", c.clock_24h)
                 .tick(Act::Login, "Open at Login", self.login)
@@ -312,6 +405,10 @@ impl Bar {
                 .line()
                 .act(Act::Quit, "Quit Taranga"),
         };
+        let list = match (&c.mark, part) {
+            (Some(_), Part::Logo) => list.line().act(Act::WaveMark, "Use the Wave Again"),
+            _ => list,
+        };
         let x = self.parts.iter().find(|p| p.0 == part).map_or(0.0, |p| p.1.x);
         let y = self.pos.1 + self.surf.h + (2.0 * cx.scale) as i32;
         (list, At { x: self.pos.0 + x as i32, y, upward: false, centred: false })
@@ -320,21 +417,6 @@ impl Bar {
 
 /// The date and time the way this person's Windows writes them.
 fn clock(h24: bool) -> String {
-    unsafe {
-        let now = GetLocalTime();
-        let mut buf = [0u16; 64];
-        let day = w!("ddd d MMM");
-        let n = GetDateFormatEx(
-            PCWSTR::null(),
-            ENUM_DATE_FORMATS_FLAGS(0),
-            Some(&now),
-            day,
-            Some(&mut buf),
-            None,
-        );
-        let date = from_wide(&buf[..n.max(0) as usize]);
-        let how = if h24 { w!("HH:mm") } else { w!("h:mm tt") };
-        let n = GetTimeFormatEx(PCWSTR::null(), TIME_FORMAT_FLAGS(0), Some(&now), how, Some(&mut buf));
-        format!("{date}  {}", from_wide(&buf[..n.max(0) as usize]).to_uppercase())
-    }
+    let now = unsafe { GetLocalTime() };
+    format!("{}  {}", calendar::date(&now, w!("ddd d MMM")), calendar::time(&now, h24))
 }

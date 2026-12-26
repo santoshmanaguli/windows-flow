@@ -27,10 +27,6 @@ pub fn remove(name: &str) {
     }
 }
 
-pub fn exists(name: &str) -> bool {
-    path(name).is_some_and(|p| p.exists())
-}
-
 pub const CONFIG: &str = "config.txt";
 
 pub fn load_config() -> Config {

@@ -4,7 +4,11 @@
 //! and acts, so code never runs in the middle of other code, even while a menu or a
 //! message box is open.
 
-use std::{cell::RefCell, collections::VecDeque, ffi::c_void};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    ffi::c_void,
+};
 use taranga_paint::Canvas;
 use windows::{
     core::{w, Result, PCWSTR},
@@ -13,7 +17,10 @@ use windows::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
+            Input::{
+                KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
+                RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE,
+            },
             WindowsAndMessaging::*,
         },
     },
@@ -40,6 +47,9 @@ pub enum Event {
     Key(u16),
     Char(char),
     Blur(HWND),
+    /// While watched: the pointer came to the top (1) or bottom (2) of the screen, or
+    /// left both (0).
+    Border(u8),
     Hotkey,
     Timer(usize),
     Wake,
@@ -52,6 +62,9 @@ pub enum Event {
 }
 
 thread_local! {
+    /// Top and bottom row that count as the border, and where the pointer was last.
+    static WATCH: RefCell<(i32, i32, u8)> = const { RefCell::new((0, 0, 0)) };
+    static RESIZING: Cell<bool> = const { Cell::new(false) };
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     static TASKBAR_CREATED: u32 = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
 }
@@ -67,6 +80,47 @@ pub fn push(e: Event) {
         }
         q.push_back(e);
     });
+}
+
+/// Timer: the mouse has stopped.
+const STILL: usize = 100;
+
+fn check_border() {
+    WATCH.with_borrow_mut(|(top, bottom, last)| {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let now = if p.y <= *top { 1 } else { 2 * (p.y >= *bottom) as u8 };
+        if now != *last {
+            *last = now;
+            push(Event::Border(now));
+        }
+    });
+}
+
+/// Tell of the pointer at the borders of `screen`, whichever window it is over. No window
+/// of ours lies there, so everything at the border stays clickable.
+pub fn watch_border(hwnd: HWND, screen: Option<RECT>) {
+    if let Some(s) = screen {
+        WATCH.set((s.top, s.bottom - 2, 0));
+    }
+    let mouse = RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: 2,
+        dwFlags: if screen.is_some() { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if screen.is_some() { hwnd } else { HWND::default() },
+    };
+    unsafe {
+        let _ = RegisterRawInputDevices(&[mouse], size_of::<RAWINPUTDEVICE>() as u32);
+    }
+}
+
+/// Show the up-and-down arrow instead of the ordinary pointer.
+pub fn resize_cursor(on: bool) {
+    if RESIZING.replace(on) != on {
+        unsafe {
+            let _ = SetCursor(LoadCursorW(None, if on { IDC_SIZENS } else { IDC_ARROW }).ok());
+        }
+    }
 }
 
 pub fn next() -> Option<Event> {
@@ -113,8 +167,19 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 }
             }
         }
+        WM_INPUT => {
+            check_border();
+            // The message can be ahead of the pointer. Look again when it has stopped.
+            SetTimer(Some(h), STILL, 40, None);
+            // Windows wants to clean up after these itself.
+            return DefWindowProcW(h, msg, wp, lp);
+        }
         WM_KILLFOCUS => push(Event::Blur(h)),
         WM_HOTKEY => push(Event::Hotkey),
+        WM_TIMER if wp.0 == STILL => {
+            let _ = KillTimer(Some(h), STILL);
+            check_border();
+        }
         WM_TIMER => push(Event::Timer(wp.0)),
         WM_WAKE => push(Event::Wake),
         WM_EDGE => match wp.0 as u32 {
@@ -133,7 +198,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_ASK_QUIT | WM_CLOSE => push(Event::Quit),
         WM_ENDSESSION if wp.0 != 0 => crate::taskbar::restore(),
         WM_SETCURSOR => {
-            let _ = SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+            let _ = SetCursor(LoadCursorW(None, if RESIZING.get() { IDC_SIZENS } else { IDC_ARROW }).ok());
             return LRESULT(1);
         }
         _ if msg == TASKBAR_CREATED.with(|m| *m) => push(Event::TaskbarCreated),

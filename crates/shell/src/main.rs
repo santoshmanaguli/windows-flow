@@ -7,6 +7,8 @@ mod apps;
 #[cfg(windows)]
 mod bar;
 #[cfg(windows)]
+mod calendar;
+#[cfg(windows)]
 mod cx;
 #[cfg(windows)]
 mod dock;
@@ -26,6 +28,8 @@ mod store;
 mod taskbar;
 #[cfg(windows)]
 mod text;
+#[cfg(windows)]
+mod wifi;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]

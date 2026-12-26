@@ -2,7 +2,9 @@
 
 use crate::{
     cx::{Act, Cx, Material},
+    glyph,
     sheet::Sheet,
+    worker::Net,
 };
 use taranga_core::motion::Spring;
 use taranga_paint::{Color, Rect};
@@ -26,6 +28,8 @@ pub struct Entry {
     /// Shown at the right in a quieter colour.
     pub hint: &'static str,
     pub ticked: bool,
+    /// Strength of a network, 1 to 4, and whether it asks for a password.
+    pub signal: Option<(u8, bool)>,
 }
 
 /// Builds the entries of a menu.
@@ -34,7 +38,7 @@ pub struct List(pub Vec<Entry>);
 
 impl List {
     pub fn add(mut self, id: usize, text: &str, ticked: bool) -> Self {
-        self.0.push(Entry { id, text: text.into(), hint: "", ticked });
+        self.0.push(Entry { id, text: text.into(), hint: "", ticked, signal: None });
         self
     }
     pub fn line(self) -> Self {
@@ -51,6 +55,12 @@ impl List {
         }
         self
     }
+    pub fn signal(mut self, bars: u8, locked: bool) -> Self {
+        if let Some(e) = self.0.last_mut() {
+            e.signal = Some((bars, locked));
+        }
+        self
+    }
     pub fn act(self, a: Act, text: &str) -> Self {
         self.add(a as usize, text, false)
     }
@@ -63,6 +73,7 @@ impl List {
 }
 
 /// Where a menu should open.
+#[derive(Clone, Copy)]
 pub struct At {
     pub x: i32,
     pub y: i32,
@@ -74,6 +85,7 @@ pub struct At {
 pub struct Menu {
     pub sheet: Sheet,
     list: Vec<Entry>,
+    at: At,
     hot: Option<usize>,
     /// Top of the highlight, in logical pixels, and how visible it is.
     mark: Spring,
@@ -85,6 +97,7 @@ impl Menu {
         Ok(Self {
             sheet: Sheet::new(w!("Taranga Menu"), Material::Thick)?,
             list: Vec::new(),
+            at: At { x: 0, y: 0, upward: false, centred: false },
             hot: None,
             mark: Spring::new(0.0, 0.11, 1.0),
             glow: Spring::new(0.0, 0.12, 1.0),
@@ -92,7 +105,25 @@ impl Menu {
     }
 
     pub fn open(&mut self, cx: &mut Cx, list: List, at: At) {
+        self.lay(cx, list, at);
+        self.paint(cx);
+        self.sheet.appear();
+    }
+
+    /// New entries for the menu that is open, without opening it again.
+    pub fn replace(&mut self, cx: &mut Cx, list: List) {
+        let same = self.list.len() == list.0.len()
+            && self.list.iter().zip(&list.0).all(|(a, b)| a.id == b.id && a.text == b.text);
+        if self.sheet.open && !same {
+            self.lay(cx, list, self.at);
+            self.sheet.settle();
+            self.paint(cx);
+        }
+    }
+
+    fn lay(&mut self, cx: &mut Cx, list: List, at: At) {
         self.list = list.0;
+        self.at = at;
         self.hot = None;
         self.glow.snap(0.0);
         let f = cx.scale;
@@ -100,14 +131,18 @@ impl Menu {
         let indent = self.indent();
         for e in &self.list {
             let text = cx.text.get(&e.text, 13.0 * f, false, 320.0 * f).w;
-            let hint = if e.hint.is_empty() { 0 } else { cx.text.get(e.hint, 12.0 * f, false, 200.0 * f).w };
+            let hint = if e.signal.is_some() {
+                34 * f.ceil() as i32
+            } else if e.hint.is_empty() {
+                0
+            } else {
+                cx.text.get(e.hint, 12.0 * f, false, 200.0 * f).w
+            };
             wide = wide.max((text + hint) as f32 + (indent + if hint > 0 { 44.0 } else { 22.0 }) * f);
         }
         let tall = (self.top(self.list.len()) + PAD) * f;
         let x = if at.centred { at.x - (wide / 2.0) as i32 } else { at.x };
         self.sheet.open(cx, x, at.y, wide, tall, at.upward);
-        self.paint(cx);
-        self.sheet.appear();
     }
 
     /// Where text starts: only menus with ticks leave room for them.
@@ -224,6 +259,13 @@ impl Menu {
                 }
                 let m = cx.text.get(&e.text, 13.0 * f, false, 320.0 * f);
                 c.mask(&m, r.x + indent * f, mid - m.h as f32 / 2.0, tone);
+                if let Some((bars, locked)) = e.signal {
+                    let x = r.right() - 22.0 * f;
+                    glyph::net(c, (x, mid), f * 0.92, Net::Wifi(bars), tone);
+                    if locked {
+                        glyph::lock(c, (x - 19.0 * f, mid), f, tone.alpha(0.55));
+                    }
+                }
                 if !e.hint.is_empty() {
                     let m = cx.text.get(e.hint, 12.0 * f, false, 200.0 * f);
                     c.mask(&m, r.right() - 14.0 * f - m.w as f32, mid - m.h as f32 / 2.0, tone.alpha(0.45));

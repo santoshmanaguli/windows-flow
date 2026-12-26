@@ -77,6 +77,11 @@ impl Sheet {
         self.dirty = true;
     }
 
+    /// Be there at once, for new contents in a sheet that is already open.
+    pub fn settle(&mut self) {
+        self.show.snap(1.0);
+    }
+
     /// Call after the first picture is painted.
     pub fn appear(&mut self) {
         self.surf.show(true);

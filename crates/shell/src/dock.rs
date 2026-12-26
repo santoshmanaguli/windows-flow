@@ -5,9 +5,10 @@ use crate::{
     cx::{Act, Cx, Material, ICON_GAP},
     menu::{At, List},
     taskbar::Edge,
-    win::{from_wide, Surface},
+    win::{self, from_wide, Surface},
 };
 use taranga_core::{
+    config::{ICON_MAX, ICON_MIN},
     dock::{self, Slot, Wave},
     motion::{hop, Spring},
 };
@@ -16,7 +17,11 @@ use windows::{
     core::{w, Result, PCWSTR},
     Win32::{
         Foundation::*,
-        UI::{Shell::*, WindowsAndMessaging::*},
+        UI::{
+            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+            Shell::*,
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -89,6 +94,10 @@ pub struct Dock {
     /// Icon size at rest, in real pixels.
     icon: f32,
     floor: i32,
+    /// A maximised window has the screen; stay away until called.
+    pub immersive: bool,
+    /// Dragging the line: where the pointer was, and the icon size then.
+    resizing: Option<(i32, f32)>,
     /// What the open menu is about.
     asked: Option<(String, Vec<HWND>, bool)>,
     /// A menu is open; stay as we are.
@@ -116,6 +125,8 @@ impl Dock {
             pos: (0, 0),
             icon: 48.0,
             floor: 0,
+            immersive: false,
+            resizing: None,
             asked: None,
             held: false,
             dirty: true,
@@ -214,8 +225,15 @@ impl Dock {
         let slot = self.slot();
         let glass = self.icon + 2.0 * self.pad(cx);
         let margin = 6.0 * f;
+        cx.refit_icons();
 
-        self.floor = if cx.cfg.auto_hide {
+        self.floor = if self.resizing.is_some() {
+            // Other windows make room once, at the end.
+            self.floor
+        } else if self.immersive {
+            self.edge.release();
+            cx.screen.bottom
+        } else if cx.cfg.auto_hide {
             self.edge.release();
             let mut work = RECT::default();
             unsafe {
@@ -269,7 +287,7 @@ impl Dock {
         let slot = self.slot();
         let widths: Vec<f32> = self.items.iter().map(|i| self.width(i, slot, cx.scale)).collect();
         let wave = match self.pointer {
-            Some(at) if cx.cfg.magnify > 1.0 => {
+            Some(at) if cx.cfg.magnify > 1.0 && self.resizing.is_none() => {
                 Wave { at, reach: REACH * slot, extra: (cx.cfg.magnify - 1.0) * self.hover.value.max(0.0) }
             }
             _ => Wave::FLAT,
@@ -283,9 +301,14 @@ impl Dock {
         self.layout(cx);
         self.name_it();
         let hovering = self.hover.target > 0.5;
-        if cx.cfg.auto_hide {
-            self.away = if hovering { 0.0 } else { self.away + dt };
+        if cx.cfg.auto_hide || self.immersive {
+            self.away = if hovering || self.resizing.is_some() { 0.0 } else { self.away + dt };
             let launching = self.items.iter().any(|i| i.waiting.is_some());
+            // A pointer that stands still where the dock came out sends no message.
+            let near = !hovering && self.shown.target > 0.5 && self.is_near(cx);
+            if near {
+                self.away = 0.0;
+            }
             let stay = hovering || launching || self.away < 0.45;
             self.shown.target = if stay && (self.shown.target > 0.5 || hovering) { 1.0 } else { 0.0 };
             busy |= stay && !hovering && self.shown.target > 0.5;
@@ -347,12 +370,18 @@ impl Dock {
         c.clear();
         if hidden > 0.98 {
             // Nearly invisible, but enough for the pointer to find the dock.
-            c.rrect(Rect::new(glass.x, h - 3.0, glass.w, 3.0), 0.0, Color::BLACK.alpha(0.005));
+            // Over a maximised window not even that: the border itself is watched then.
+            if !self.immersive {
+                c.rrect(Rect::new(glass.x, h - 3.0, glass.w, 3.0), 0.0, Color::BLACK.alpha(0.005));
+            }
             self.surf.present(self.pos.0, self.pos.1, 1.0);
             self.dirty = false;
             return;
         }
         cx.plate(&mut c, glass, round, &self.strip, Material::Clear, 14.0 * f);
+        // The very edge of the screen belongs to the icons above it.
+        let foot = Rect::new(glass.x, glass.bottom(), glass.w, (h - glass.bottom()).max(0.0));
+        c.rrect(foot, 0.0, Color::BLACK.alpha(0.005));
 
         let mut label = None;
         for (i, s) in self.items.iter().zip(&self.slots) {
@@ -414,12 +443,81 @@ impl Dock {
         self.pointer = Some(x as f32);
         self.hover.target = 1.0;
         self.dirty = true;
+        win::resize_cursor(self.resizing.is_some() || self.on_line(x));
+    }
+
+    /// Is the pointer on the dock, or between it and the foot of the screen?
+    fn is_near(&self, cx: &Cx) -> bool {
+        let p = pointer();
+        let x = (p.x - self.pos.0) as f32;
+        let ends = self.slots.first().zip(self.slots.last());
+        let high = self.icon + 2.0 * self.pad(cx) + 6.0 * cx.scale;
+        ends.is_some_and(|(a, b)| x >= a.left && x < b.right) && (p.y - self.floor).abs() <= high as i32
+    }
+
+    fn on_line(&self, x: i32) -> bool {
+        self.at(x).is_some_and(|i| self.items[i].kind == Kind::Line)
+    }
+
+    /// Come out although the pointer is not on the dock yet.
+    pub fn call(&mut self) {
+        self.away = 0.0;
+        self.shown.target = 1.0;
+        self.dirty = true;
+    }
+
+    /// Go away or come back at once, for a window that takes or leaves the whole screen.
+    pub fn set_immersive(&mut self, on: bool) {
+        self.immersive = on;
+        self.away = 1.0;
+        self.dirty = true;
+    }
+
+    /// Pressing on the line and dragging changes the size, as on macOS.
+    pub fn down(&mut self, cx: &Cx, x: i32) {
+        if self.on_line(x) {
+            self.resizing = Some((pointer().y, cx.cfg.icon_size));
+            unsafe {
+                SetCapture(self.surf.hwnd);
+            }
+        }
+    }
+
+    /// Follow the pointer while the line is dragged. Returns false when it is not.
+    pub fn drag(&mut self, cx: &mut Cx) -> bool {
+        let Some((from, size)) = self.resizing else { return false };
+        let by = (from - pointer().y) as f32 / cx.scale;
+        let size = (size + by).round().clamp(ICON_MIN, ICON_MAX);
+        if size != cx.cfg.icon_size {
+            cx.cfg.icon_size = size;
+            self.place(cx);
+        }
+        true
+    }
+
+    /// The button was let go. Returns true if that ended a change of size.
+    pub fn drop_line(&mut self, cx: &mut Cx) -> bool {
+        if self.resizing.take().is_none() {
+            return false;
+        }
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        win::resize_cursor(false);
+        crate::store::save_config(&cx.cfg);
+        self.place(cx);
+        // The dock has moved under the pointer.
+        self.pointer = Some((pointer().x - self.pos.0) as f32);
+        true
     }
 
     /// Name the icon under the pointer. Done for every frame, because icons slide under
     /// a pointer that stands still.
     fn name_it(&mut self) {
-        let under = self.pointer.filter(|_| self.hover.target > 0.5).and_then(|x| self.at(x as i32));
+        let under = self
+            .pointer
+            .filter(|_| self.hover.target > 0.5 && self.resizing.is_none())
+            .and_then(|x| self.at(x as i32));
         let under = under.map(|i| &self.items[i]).filter(|i| i.kind != Kind::Line);
         self.label.target = (under.is_some() && !self.held) as u8 as f32;
         if let Some(i) = under.filter(|i| i.name != self.label_text) {
@@ -428,12 +526,13 @@ impl Dock {
     }
 
     pub fn left(&mut self) {
-        if self.held {
+        if self.held || self.resizing.is_some() {
             return;
         }
         self.hover.target = 0.0;
         self.label.target = 0.0;
         self.dirty = true;
+        win::resize_cursor(false);
     }
 
     pub fn click(&mut self, x: i32) {
@@ -489,6 +588,11 @@ impl Dock {
             let list = List::default()
                 .add(Act::AutoHide as usize, "Hide Automatically", c.auto_hide)
                 .add(Act::Magnify as usize, "Magnification", c.magnify > 1.0)
+                .add(Act::FullScreen as usize, "Full Screen When Maximised", c.full_screen)
+                .line()
+                .add(Act::Larger as usize, "Make Dock Larger", false)
+                .add(Act::Smaller as usize, "Make Dock Smaller", false)
+                .line()
                 .add(Act::HideTaskbar as usize, "Hide Windows Taskbar", c.hide_taskbar)
                 .line()
                 .add(Act::EditSettings as usize, "Taranga Settings File\u{2026}", false)
@@ -565,4 +669,14 @@ impl Dock {
             crate::store::save_config(&cx.cfg);
         }
     }
+}
+
+/// Where the pointer is on the screen. The dock changes size under it while the line is
+/// dragged, so positions inside the window would jump.
+fn pointer() -> POINT {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    p
 }

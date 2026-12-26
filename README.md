@@ -6,22 +6,28 @@
 
 *Taraṅga* (तरङ्ग) is Sanskrit for *wave*: the shape the dock takes under the pointer.
 
-> **State: 0.3, early.** Developed and tested under Wine; reports from real Windows computers are welcome.
+> **State: 0.4, early.** Developed under Wine and tried on Windows 11; reports are welcome.
 > The pictures here come from Wine, with sample values for battery, network, music, brightness and volume.
 
 ## What it does
 
 - **Dock.** Icons grow in a wave under the pointer, hop while a program starts, and have a dot while it runs. Click to
   open, show or minimise. Middle click for a new window. Right click to pin, move or quit. Downloads and the Recycle Bin
-  sit at the end. Can hide by itself. Every program keeps its own icon, unchanged.
+  sit at the end. Can hide by itself. Drag the
+  thin line up or down to make the dock larger or smaller. Every program keeps its own icon, unchanged.
 - **Menu bar.** Words and symbols straight on the wallpaper, dark or light to suit it. Menus for the program in front:
   hide, quit, minimise, zoom, left and right half, all its windows. With one menu open, slide to the next.
+- **Full screen.** A maximised window gets the whole screen. Rest the pointer at the top or bottom edge, and the menu bar
+  or the dock comes back. *Full Screen When Maximised* turns this off.
+- **Wi-Fi menu and calendar** open under their symbols. Networks Windows already knows are joined with one click; for a
+  new password Windows' own window opens. Windows 11 lists networks only while Location is switched on.
 - **Control centre.** Separate pieces of glass for Wi-Fi, Bluetooth, casting, what is playing, focus, dock and taskbar,
   brightness, sound, dark mode, calculator, timer and screenshots.
 - **Search.** <kbd>Alt</kbd>+<kbd>Space</kbd> finds apps and files in Desktop, Documents and Downloads, works out sums
   (`15% * 2400`), and passes the rest to your browser. Round buttons narrow it to apps or files, or open the clipboard.
 
 ![Search](docs/search.png)
+![Wi-Fi menu and calendar](docs/menus.png)
 
 ## Start
 
@@ -47,7 +53,7 @@ Windows Settings and affects all programs.
 
 ## Settings
 
-Most are in the menu behind the wave. The rest are in `%APPDATA%\Taranga\config.txt`: icon size, magnification,
+Most are in the menu behind the wave, also a picture of your own for that corner. The rest are in `%APPDATA%\Taranga\config.txt`: icon size, magnification,
 menu bar on or off, and the pinned apps.
 
 ## Build

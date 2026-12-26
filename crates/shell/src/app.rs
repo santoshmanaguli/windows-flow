@@ -2,13 +2,15 @@
 
 use crate::{
     apps,
-    bar::{Bar, Part, WINDOWS},
+    bar::{Bar, Part, NETWORKS, WINDOWS},
+    calendar::Calendar,
     cx::{Act, Cx},
     dock::Dock,
     finder::{self, Finder},
     menu::Menu,
     panel::Panel,
-    store, taskbar,
+    store, taskbar, wifi,
+    wifi::Found,
     win::{self, wide, Event, CLASS, WM_ASK_QUIT},
     worker::{News, Sound, Workers},
 };
@@ -17,11 +19,15 @@ use std::{
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
     time::{Duration, Instant},
 };
+use taranga_core::config::{ICON_MAX, ICON_MIN};
 use windows::{
     core::{w, Result, PCWSTR},
     Win32::{
         Foundation::*,
-        Graphics::Dwm::DwmFlush,
+        Graphics::{
+            Dwm::DwmFlush,
+            Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY},
+        },
         System::{
             Com::*, Console::*, Power::SetSuspendState, Registry::*, Shutdown::LockWorkStation, Threading::*,
         },
@@ -32,6 +38,9 @@ use windows::{
 const REFRESH: usize = 1;
 pub const CLOCK: usize = 2;
 const LOOK: usize = 3;
+const BORDER: usize = 4;
+const FIT: usize = 5;
+const MOVE: usize = 6;
 const HOTKEY: i32 = 1;
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const NAME: PCWSTR = w!("Taranga");
@@ -107,6 +116,19 @@ unsafe extern "system" fn window_event(
     if object != OBJID_WINDOW.0 || child != 0 || h.is_invalid() {
         return;
     }
+    // Explorer brings its taskbar back when the pointer touches the edge. No waiting here.
+    if taskbar::is_bar(h) {
+        return taskbar::keep_hidden();
+    }
+    if event == EVENT_OBJECT_LOCATIONCHANGE {
+        // Comes for every pixel of a drag, and before the window counts as maximised. So
+        // only remember which window it was, and look at it a moment later.
+        MOVED.store(h.0, Ordering::Relaxed);
+        if GetAncestor(h, GA_ROOT) == h && !MOVE_PENDING.swap(true, Ordering::Relaxed) {
+            SetTimer(Some(HWND(DOCK.load(Ordering::Relaxed))), MOVE, 90, None);
+        }
+        return;
+    }
     if event != EVENT_SYSTEM_FOREGROUND && GetAncestor(h, GA_ROOT) != h && event != EVENT_OBJECT_DESTROY {
         return;
     }
@@ -116,6 +138,8 @@ unsafe extern "system" fn window_event(
     }
 }
 
+static MOVED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static MOVE_PENDING: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicBool = AtomicBool::new(false);
 static DOCK: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -126,11 +150,18 @@ struct App {
     finder: Finder,
     menu: Menu,
     panel: Panel,
+    calendar: Calendar,
     /// The menu came from the dock, not from the bar.
     from_dock: bool,
     /// The window in front that is not ours.
     behind: Option<HWND>,
+    /// A video or game covers everything, us included.
     fullscreen: bool,
+    /// A maximised window has the whole screen; dock and bar wait at its borders.
+    immersive: bool,
+    maximised: Vec<HWND>,
+    /// The border the pointer rests at.
+    border: u8,
     quit: bool,
 }
 
@@ -158,9 +189,13 @@ fn run() -> Result<()> {
         finder,
         menu: Menu::new()?,
         panel: Panel::new()?,
+        calendar: Calendar::new()?,
         from_dock: false,
         behind: None,
         fullscreen: false,
+        immersive: false,
+        maximised: Vec::new(),
+        border: 0,
         quit: false,
     };
     app.bar.login = login(None);
@@ -178,6 +213,7 @@ fn run() -> Result<()> {
         let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         for (a, b) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
@@ -202,11 +238,20 @@ impl App {
                     DispatchMessageW(&msg);
                 }
             }
+            let mut news = false;
             while let Some(e) = win::next() {
+                news = true;
                 self.handle(e);
             }
             if self.quit {
                 break;
+            }
+            // Woken for nothing of ours, as by the pointer over other windows.
+            if !news && !moving && !self.dock.dirty && !self.bar.dirty {
+                unsafe {
+                    MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
+                continue;
             }
             // After a rest the clock starts at one ordinary frame, not at the whole rest.
             let now = Instant::now();
@@ -222,7 +267,7 @@ impl App {
                 }
                 if self.cx.cfg.menu_bar && (b || self.bar.dirty) {
                     self.bar.paint(&mut self.cx);
-                    self.bar.surf.show(true);
+                    self.bar.surf.show(self.bar.visible());
                 }
             }
             if self.finder.surf.visible && (f || self.finder.dirty) {
@@ -236,7 +281,11 @@ impl App {
             if self.panel.sheet.surf.visible && (p || self.panel.sheet.dirty) {
                 self.panel.paint(&mut self.cx);
             }
-            moving = d || b || f || m || p;
+            let k = self.calendar.sheet.step(dt, &self.cx);
+            if self.calendar.sheet.surf.visible && (k || self.calendar.sheet.dirty) {
+                self.calendar.paint(&mut self.cx);
+            }
+            moving = d || b || f || m || p || k;
             if moving {
                 // Wait until the screen has taken this frame.
                 let t = Instant::now();
@@ -260,10 +309,13 @@ impl App {
     fn handle(&mut self, e: Event) {
         let (dock, bar, find) = (self.dock.surf.hwnd, self.bar.surf.hwnd, self.finder.surf.hwnd);
         let (menu, panel) = (self.menu.sheet.surf.hwnd, self.panel.sheet.surf.hwnd);
+        let month = self.calendar.sheet.surf.hwnd;
         // The dock and the bar never take the keyboard, so a click on them does not close
         // what is open by itself. It closes that and does nothing else.
         if let Event::Click(h, ..) | Event::Menu(h, ..) | Event::Middle(h, ..) = e {
-            if (h == dock || h == bar) && (self.menu.sheet.open || self.panel.sheet.open) {
+            if (h == dock || h == bar)
+                && (self.menu.sheet.open || self.panel.sheet.open || self.calendar.sheet.open)
+            {
                 return self.close_sheets();
             }
         }
@@ -276,10 +328,32 @@ impl App {
                     self.picked(Some(id));
                 }
             }
-            Event::Blur(h) if h == menu => {
+            Event::Blur(h) if h == menu && self.menu.sheet.open => {
                 self.menu.sheet.blurred();
                 if !self.menu.sheet.open {
                     self.release_dock();
+                }
+            }
+            Event::Move(h, x, y) if h == month => self.calendar.moved(&self.cx, x, y),
+            Event::Leave(h) if h == month => self.calendar.left(),
+            Event::Click(h, x, y) if h == month => {
+                self.calendar.click(&self.cx, x, y);
+                if !self.calendar.sheet.open {
+                    self.release_dock();
+                }
+            }
+            Event::Wheel(h, by) if h == month => self.calendar.wheel(by),
+            Event::Blur(h) if h == month && self.calendar.sheet.open => {
+                self.calendar.sheet.blurred();
+                if !self.calendar.sheet.open {
+                    self.release_dock();
+                }
+            }
+            Event::Key(k) if self.calendar.sheet.open => {
+                self.calendar.key(k);
+                if !self.calendar.sheet.open {
+                    self.release_dock();
+                    self.give_back();
                 }
             }
             Event::Move(h, x, y) if h == panel => self.panel.moved(&self.cx, x, y),
@@ -291,7 +365,7 @@ impl App {
                 }
             }
             Event::Wheel(h, by) if h == panel => self.panel.wheel(&self.cx, by),
-            Event::Blur(h) if h == panel => {
+            Event::Blur(h) if h == panel && self.panel.sheet.open => {
                 self.panel.sheet.blurred();
                 if !self.panel.sheet.open {
                     self.cx.workers.sound(Sound::Detail(false));
@@ -311,7 +385,12 @@ impl App {
                     self.give_back();
                 }
             }
-            Event::Move(h, x, _) if h == dock => self.dock.moved(x),
+            Event::Move(h, x, _) if h == dock => {
+                if !self.dock.drag(&mut self.cx) {
+                    self.dock.moved(x);
+                }
+            }
+            Event::Down(h, x, _) if h == dock => self.dock.down(&self.cx, x),
             Event::Move(h, x, _) if h == bar => {
                 self.bar.moved(x);
                 if let Some(p) = self.bar.slid_to(x).filter(|_| self.menu.sheet.open && !self.from_dock) {
@@ -322,7 +401,11 @@ impl App {
             Event::Move(h, x, y) if h == find => self.finder.moved(&self.cx, x, y),
             Event::Leave(h) if h == dock => self.dock.left(),
             Event::Leave(h) if h == bar => self.bar.left(),
-            Event::Click(h, x, _) if h == dock => self.dock.click(x),
+            Event::Click(h, x, _) if h == dock => {
+                if !self.dock.drop_line(&mut self.cx) {
+                    self.dock.click(x);
+                }
+            }
             Event::Click(h, x, _) | Event::Menu(h, x, _) if h == bar => {
                 if let Some(a) = self.bar.click(x) {
                     self.act(a);
@@ -340,6 +423,47 @@ impl App {
             Event::Key(k) => self.finder.key(k),
             Event::Char(c) => self.finder.char(c),
             Event::Blur(h) if h == find => self.finder.blurred(),
+            Event::Border(at) => {
+                self.border = at;
+                // Not at once: the pointer often only passes, or aims at a corner button.
+                let wait = if at == 1 { 220 } else { 90 };
+                unsafe {
+                    if at == 0 {
+                        let _ = KillTimer(Some(dock), BORDER);
+                    } else {
+                        SetTimer(Some(dock), BORDER, wait, None);
+                    }
+                }
+            }
+            Event::Timer(BORDER) => {
+                let pressed = unsafe {
+                    let _ = KillTimer(Some(dock), BORDER);
+                    GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0
+                };
+                match self.border {
+                    // With a button down something is being dragged there.
+                    _ if pressed || !self.immersive => {}
+                    1 => self.bar.call(),
+                    2 => self.dock.call(),
+                    _ => {}
+                }
+            }
+            Event::Timer(MOVE) => {
+                unsafe {
+                    let _ = KillTimer(Some(dock), MOVE);
+                }
+                MOVE_PENDING.store(false, Ordering::Relaxed);
+                let h = HWND(MOVED.load(Ordering::Relaxed));
+                if self.is_maximised(h) != self.maximised.contains(&h) {
+                    self.refresh();
+                }
+            }
+            Event::Timer(FIT) => {
+                unsafe {
+                    let _ = KillTimer(Some(dock), FIT);
+                }
+                self.fit_maximised();
+            }
             Event::Hotkey => self.act(Act::Search),
             Event::Timer(REFRESH) => {
                 unsafe {
@@ -366,9 +490,7 @@ impl App {
             Event::TaskbarCreated => {
                 self.dock.edge.forget();
                 self.bar.edge.forget();
-                if self.cx.cfg.hide_taskbar {
-                    taskbar::hide();
-                }
+                taskbar::hide_again();
                 self.arrange();
             }
             Event::Quit => self.quit = true,
@@ -383,6 +505,15 @@ impl App {
         let Some(id) = id else { return };
         match Act::from_id(id) {
             Some(a) => self.act(a),
+            None if id >= NETWORKS => {
+                let Some(Found::Networks(all)) = &self.bar.networks else { return };
+                match all.get(id - NETWORKS) {
+                    Some(n) if n.joined => {}
+                    // One that Windows has the password for, or else its own window asks.
+                    Some(wifi::Network { profile: Some(p), .. }) => self.cx.workers.join(p),
+                    _ => apps::open("ms-availablenetworks:"),
+                }
+            }
             None if id >= WINDOWS => {
                 if let Some(h) = self.bar.windows.get(id - WINDOWS) {
                     apps::focus(*h);
@@ -406,6 +537,7 @@ impl App {
     fn close_sheets(&mut self) {
         self.menu.sheet.close();
         self.panel.close(&self.cx);
+        self.calendar.sheet.close();
         self.release_dock();
         self.give_back();
     }
@@ -413,7 +545,7 @@ impl App {
     /// Return the keyboard to the window that had it.
     fn give_back(&self) {
         let front = unsafe { GetForegroundWindow() };
-        let ours = [self.menu.sheet.surf.hwnd, self.panel.sheet.surf.hwnd];
+        let ours = [self.menu.sheet.surf.hwnd, self.panel.sheet.surf.hwnd, self.calendar.sheet.surf.hwnd];
         if let Some(h) = self.behind.filter(|_| ours.contains(&front)) {
             unsafe {
                 let _ = SetForegroundWindow(h);
@@ -427,14 +559,28 @@ impl App {
                 News::Icon(target, img) => {
                     self.cx.icon_ready(target, img);
                     self.dock.dirty = true;
+                    self.bar.dirty |= self.cx.cfg.mark.is_some();
                     self.finder.dirty = self.finder.open;
                 }
+                News::Networks(n) => {
+                    self.bar.networks = Some(n);
+                    if self.bar.open == Some(Part::Net) && self.menu.sheet.open && !self.from_dock {
+                        let (list, _) = self.bar.menu(&self.cx);
+                        self.menu.replace(&mut self.cx, list);
+                    }
+                }
+                News::Mark(path) => {
+                    self.cx.cfg.mark = Some(path);
+                    store::save_config(&self.cx.cfg);
+                    self.bar.dirty = true;
+                }
+                News::Maximised => self.refresh(),
                 News::Detail(media, display) => self.panel.detail(&self.cx, media, display),
                 News::Glass(g) => {
                     self.cx.glass = g;
                     self.dock.reglass(&self.cx);
                     self.bar.dirty = true;
-                    for s in [&mut self.menu.sheet, &mut self.panel.sheet] {
+                    for s in [&mut self.menu.sheet, &mut self.panel.sheet, &mut self.calendar.sheet] {
                         if s.open {
                             s.reglass(&self.cx);
                         }
@@ -477,17 +623,29 @@ impl App {
         let active = self.behind;
         let running = apps::running();
         let mine = running.iter().find(|r| active.is_some_and(|a| r.windows.contains(&a)));
-        self.bar.windows = mine.map(|r| r.windows.clone()).unwrap_or_default();
+        let mine = mine.map(|r| r.windows.clone()).unwrap_or_default();
+        self.bar.dirty |= mine.is_empty() != self.bar.windows.is_empty();
+        self.bar.windows = mine;
+        self.maximised = running
+            .iter()
+            .flat_map(|r| r.windows.iter().copied())
+            .filter(|h| self.is_maximised(*h))
+            .collect();
+        self.set_immersive(self.cx.cfg.full_screen && !self.maximised.is_empty());
         self.bar.check_cover(running.iter().flat_map(|r| r.windows.iter().copied()));
         self.dock.update(&mut self.cx, running, active);
-        if let Some(target) = active.and_then(apps::target_of) {
-            let name = self.cx.names.get(&target);
-            if self.bar.app != name {
-                self.bar.app = name;
-                self.bar.dirty = true;
-            }
+        let target = active.and_then(apps::target_of);
+        // Explorer without a window is the desktop, and so is nothing at all.
+        let explorer = |t: &String| t.to_lowercase().ends_with("\\explorer.exe");
+        let name = match target {
+            Some(t) if !(self.bar.windows.is_empty() && explorer(&t)) => self.cx.names.get(&t),
+            _ => "Desktop".to_string(),
+        };
+        if self.bar.app != name {
+            self.bar.app = name;
+            self.bar.dirty = true;
         }
-        if self.cx.cfg.hide_taskbar && !self.quit {
+        if (self.cx.cfg.hide_taskbar || self.immersive) && !self.quit {
             taskbar::keep_hidden();
         }
         self.set_fullscreen(active.is_some_and(|h| self.covers_screen(h)));
@@ -503,6 +661,59 @@ impl App {
         }
     }
 
+    fn is_maximised(&self, h: HWND) -> bool {
+        unsafe {
+            let main = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            IsZoomed(h).as_bool()
+                && !IsIconic(h).as_bool()
+                && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == main
+        }
+    }
+
+    /// Give the screen to a maximised window, or take our places back.
+    fn set_immersive(&mut self, on: bool) {
+        if on == self.immersive {
+            return;
+        }
+        self.immersive = on;
+        self.border = 0;
+        self.dock.set_immersive(on);
+        self.bar.set_immersive(on);
+        win::watch_border(self.dock.surf.hwnd, on.then_some(self.cx.screen));
+        if on {
+            taskbar::hide();
+        } else if !self.cx.cfg.hide_taskbar {
+            taskbar::restore();
+        }
+        self.arrange();
+        unsafe {
+            SetTimer(Some(self.dock.surf.hwnd), FIT, 250, None);
+        }
+    }
+
+    /// Windows makes maximised windows as big as the free space when that changes. Help
+    /// those that did not follow.
+    fn fit_maximised(&self) {
+        let mut work = RECT::default();
+        unsafe {
+            let p = Some((&raw mut work).cast());
+            if SystemParametersInfoW(SPI_GETWORKAREA, 0, p, Default::default()).is_err() {
+                return;
+            }
+        }
+        for h in apps::running().into_iter().flat_map(|r| r.windows).filter(|h| self.is_maximised(*h)) {
+            let mut r = RECT::default();
+            unsafe {
+                // Frames of maximised windows hang a few pixels over the space they fill.
+                let near = |a: i32, b: i32| (a - b).abs() <= 24;
+                if GetWindowRect(h, &mut r).is_ok() && !(near(r.top, work.top) && near(r.bottom, work.bottom))
+                {
+                    let _ = ShowWindowAsync(h, SW_SHOWMAXIMIZED);
+                }
+            }
+        }
+    }
+
     /// Is this a video or game over the whole main screen?
     fn covers_screen(&self, h: HWND) -> bool {
         unsafe {
@@ -511,7 +722,11 @@ impl App {
             let desktop = ["Progman", "WorkerW", "#32769"].contains(&win::from_wide(&class[..n]).as_str());
             let mut r = RECT::default();
             let caption = GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
-            !desktop && !caption && GetWindowRect(h, &mut r).is_ok() && r == self.cx.screen
+            !desktop
+                && !caption
+                && !IsZoomed(h).as_bool()
+                && GetWindowRect(h, &mut r).is_ok()
+                && r == self.cx.screen
         }
     }
 
@@ -531,6 +746,7 @@ impl App {
 
     /// The clock moves on; come back when the next minute starts.
     fn tick(&mut self) {
+        self.calendar.sheet.dirty = self.calendar.sheet.open;
         self.bar.dirty = true;
         unsafe {
             let t = windows::Win32::System::SystemInformation::GetLocalTime();
@@ -544,6 +760,9 @@ impl App {
         match a {
             Act::Search => return self.finder.toggle(&mut self.cx),
             Act::Menu => {
+                if self.bar.open == Some(Part::Net) {
+                    self.cx.workers.networks();
+                }
                 let (list, at) = self.bar.menu(&self.cx);
                 self.from_dock = false;
                 return self.menu.open(&mut self.cx, list, at);
@@ -555,6 +774,25 @@ impl App {
                 return self.panel.open(&mut self.cx, y);
             }
             Act::About => return about(),
+            Act::Calendar => {
+                self.bar.open = Some(Part::Clock);
+                self.bar.dirty = true;
+                let y = self.bar.below(&self.cx);
+                return self.calendar.open(&mut self.cx, y);
+            }
+            Act::WifiMenu => {
+                self.bar.open = Some(Part::Net);
+                self.bar.dirty = true;
+                return self.act(Act::Menu);
+            }
+            Act::WifiFlyout => return apps::open("ms-availablenetworks:"),
+            Act::WifiSettings => return apps::open("ms-settings:network-wifi"),
+            Act::LocationSettings => return apps::open("ms-settings:privacy-location"),
+            Act::Explorer => return apps::open("explorer.exe"),
+            Act::Downloads => return apps::open(apps::DOWNLOADS),
+            Act::Wallpaper => return apps::open("ms-settings:personalization-background"),
+            Act::ChooseMark => return self.cx.workers.choose_mark(),
+            Act::WaveMark => c.mark = None,
             Act::SystemSettings => return apps::open("ms-settings:"),
             Act::BatterySettings => return apps::open("ms-settings:batterysaver"),
             Act::HideApp => return self.bar.windows.iter().for_each(|h| apps::minimize(*h)),
@@ -575,11 +813,17 @@ impl App {
                 return win::push(Event::Look);
             }
             Act::AutoHide => c.auto_hide = !c.auto_hide,
+            Act::FullScreen => {
+                c.full_screen = !c.full_screen;
+                self.refresh();
+            }
+            Act::Larger => c.icon_size = (c.icon_size + 8.0).min(ICON_MAX),
+            Act::Smaller => c.icon_size = (c.icon_size - 8.0).max(ICON_MIN),
             Act::Magnify => c.magnify = if c.magnify > 1.0 { 1.0 } else { 1.7 },
             Act::Clock24 => c.clock_24h = !c.clock_24h,
             Act::HideTaskbar => {
                 c.hide_taskbar = !c.hide_taskbar;
-                if c.hide_taskbar {
+                if c.hide_taskbar || self.immersive {
                     taskbar::hide()
                 } else {
                     taskbar::restore()

@@ -2,6 +2,7 @@
 //! This crate has no dependencies and no `unsafe`; its tests run on any system.
 #![forbid(unsafe_code)]
 
+pub mod cal;
 pub mod calc;
 pub mod config;
 pub mod dock;

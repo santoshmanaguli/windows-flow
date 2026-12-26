@@ -5,7 +5,12 @@
 //! Task Manager, a bug - the guard shows the taskbar again.
 
 use crate::store;
-use std::{os::windows::process::CommandExt, process::Command};
+use std::{
+    ffi::c_void,
+    os::windows::process::CommandExt,
+    process::Command,
+    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -42,9 +47,14 @@ fn state(set: Option<u32>) -> u32 {
     }
 }
 
+/// Our note exists: the taskbar is ours to hide, and ours to give back.
+static HIDING: AtomicBool = AtomicBool::new(false);
+/// The main taskbar, to recognise it in events without asking anyone.
+static MAIN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
 /// Hide the taskbar. Does nothing unless a guard is running.
 pub fn hide() {
-    if !store::exists(NOTE) {
+    if !HIDING.load(Ordering::Relaxed) {
         if !store::write(NOTE, &format!("{} {}", std::process::id(), state(None))) {
             return;
         }
@@ -52,16 +62,36 @@ pub fn hide() {
             store::remove(NOTE);
             return;
         }
+        HIDING.store(true, Ordering::Relaxed);
         // Auto-hide gives its space back to other windows.
         state(Some(ABS_AUTOHIDE));
     }
+    MAIN.store(bars().first().map_or(std::ptr::null_mut(), |h| h.0), Ordering::Relaxed);
     keep_hidden();
 }
 
-/// Explorer shows its taskbar again now and then; undo that.
+/// Explorer restarted: its new taskbar has never heard of us.
+pub fn hide_again() {
+    if HIDING.load(Ordering::Relaxed) {
+        state(Some(ABS_AUTOHIDE));
+        hide();
+    }
+}
+
+pub fn is_bar(h: HWND) -> bool {
+    HIDING.load(Ordering::Relaxed) && h.0 == MAIN.load(Ordering::Relaxed)
+}
+
+/// Explorer shows its taskbar again now and then, above all when the pointer touches the
+/// edge of the screen. So it is hidden and also made clear as air: if it does come, there
+/// is nothing to see, and clicks go through it.
 pub fn keep_hidden() {
+    if !HIDING.load(Ordering::Relaxed) {
+        return;
+    }
     for h in bars() {
         unsafe {
+            clear(h, true);
             if IsWindowVisible(h).as_bool() {
                 let _ = ShowWindowAsync(h, SW_HIDE);
             }
@@ -69,8 +99,29 @@ pub fn keep_hidden() {
     }
 }
 
+/// Make a taskbar see-through or solid. Only changes what is not yet so, because every
+/// change is an event that would bring us here again.
+fn clear(h: HWND, on: bool) {
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let layered = WS_EX_LAYERED.0 as isize;
+        let through = WS_EX_TRANSPARENT.0 as isize;
+        let is_clear = style & layered != 0 && style & through != 0;
+        if on && !is_clear {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, style | layered | through);
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+        } else if !on && is_clear {
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+            // Explorer's taskbar is not click-through by itself. The layer may stay: at
+            // full strength it looks and works as before.
+            SetWindowLongPtrW(h, GWL_EXSTYLE, style & !through);
+        }
+    }
+}
+
 /// Show the taskbar as it was. Safe to call at any time, any number of times.
 pub fn restore() {
+    HIDING.store(false, Ordering::Relaxed);
     let Some(note) = store::read(NOTE) else { return };
     let was = note.split_whitespace().nth(1).and_then(|s| s.parse().ok());
     state(Some(was.unwrap_or(ABS_ALWAYSONTOP)));
@@ -81,6 +132,7 @@ pub fn restore() {
 /// Show the taskbar no matter what.
 pub fn show() {
     for h in bars() {
+        clear(h, false);
         unsafe {
             let _ = ShowWindowAsync(h, SW_SHOWNA);
         }
@@ -88,11 +140,17 @@ pub fn show() {
 }
 
 fn start_guard() -> bool {
+    // One for our whole life is enough, however often the taskbar comes and goes.
+    static RUNS: AtomicBool = AtomicBool::new(false);
+    if RUNS.load(Ordering::Relaxed) {
+        return true;
+    }
     let Ok(me) = std::env::current_exe() else { return false };
     Command::new(me)
         .args(["--guard", &std::process::id().to_string()])
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
+        .inspect(|_| RUNS.store(true, Ordering::Relaxed))
         .is_ok()
 }
 

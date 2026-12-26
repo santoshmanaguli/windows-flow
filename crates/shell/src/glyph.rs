@@ -228,3 +228,8 @@ pub fn sheets(c: &mut Canvas, o: P, f: f32, ink: Color) {
     c.line((o.0 - 1.6 * f, o.1 - 7.8 * f), (o.0 + 5.8 * f, o.1 - 7.8 * f), 1.5 * f, ink);
     c.line((o.0 + 5.8 * f, o.1 - 7.8 * f), (o.0 + 7.2 * f, o.1 - 6.0 * f), 1.5 * f, ink);
 }
+
+pub fn lock(c: &mut Canvas, o: P, f: f32, ink: Color) {
+    c.rrect(around((o.0, o.1 + 1.9 * f), 8.0 * f, 6.2 * f), 1.4 * f, ink);
+    c.arc((o.0, o.1 - 1.4 * f), 2.5 * f, 1.3 * f, -FRAC_PI_2, FRAC_PI_2, ink);
+}

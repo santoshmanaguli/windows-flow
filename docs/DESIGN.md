@@ -16,6 +16,15 @@ Not goals: copying Apple's icons or artwork, replacing Explorer, needing adminis
 4. **The window procedure only takes notes.** It puts events in a queue; the loop acts on them. So no code runs in the
    middle of other code, even while a menu is open.
 
+## Full screen
+
+While a window is maximised on the main screen, the dock and the bar give up their edges and the taskbar is hidden with
+the same note and guard as above. Nothing of ours lies at the borders then, so the corners of the window stay clickable.
+Mouse messages (raw input, only registered during this time) tell when the pointer rests at a border.
+
+Explorer shows a hidden taskbar again when the pointer touches the edge. So besides being hidden it is made fully
+transparent and click-through; every way of giving it back undoes that first.
+
 ## Choices
 
 **Rust, not assembly.** Rust compiles to machine code with no runtime or garbage collector. What people see as lag
@@ -59,9 +68,10 @@ search, nearly opaque).
 | `crates/paint` | shapes, glass, shadows, pictures. No Windows, no `unsafe` |
 | `crates/shell/app.rs` | start, main loop, wiring |
 | `dock.rs`, `bar.rs`, `finder.rs` | the three things people see |
-| `sheet.rs`, `menu.rs`, `panel.rs` | glass that opens and closes, menus, control centre |
+| `sheet.rs`, `menu.rs`, `panel.rs`, `calendar.rs` | glass that opens and closes, menus, control centre, calendar |
 | `glyph.rs` | all symbols |
 | `win.rs`, `text.rs` | see-through windows, event queue, text |
 | `apps.rs` | open windows, starting and closing programs |
 | `worker.rs` | everything slow |
+| `wifi.rs` | networks around, joining known ones |
 | `taskbar.rs` | hiding the taskbar, the guard, space at the screen edges |
