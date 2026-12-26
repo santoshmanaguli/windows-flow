@@ -1,0 +1,20 @@
+name: An idea
+description: Something Taranga could do
+labels: [idea]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do that you cannot do now?
+    validations: { required: true }
+  - type: textarea
+    id: how
+    attributes:
+      label: How could it work?
+      description: If macOS does it, say how it behaves there.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Help
+      options:
+        - label: I would like to build this myself

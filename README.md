@@ -6,7 +6,7 @@
 
 *Taraṅga* (तरङ्ग) is Sanskrit for *wave*: the shape the dock takes under the pointer.
 
-> **State: 0.4, early.** Developed under Wine and tried on Windows 11; reports are welcome.
+> **State: 0.5, early.** Developed under Wine and tried on Windows 11; reports are welcome.
 > The pictures here come from Wine, with sample values for battery, network, music, brightness and volume.
 
 ## What it does
@@ -15,6 +15,8 @@
   open, show or minimise. Middle click for a new window. Right click to pin, move or quit. Downloads and the Recycle Bin
   sit at the end. Can hide by itself. Drag the
   thin line up or down to make the dock larger or smaller. Every program keeps its own icon, unchanged.
+- **Windows flow into the dock.** A minimised window bends into its icon and comes out again when you click it.
+  *Minimise into Dock Icon* turns this off.
 - **Menu bar.** Words and symbols straight on the wallpaper, dark or light to suit it. Menus for the program in front:
   hide, quit, minimise, zoom, left and right half, all its windows. With one menu open, slide to the next.
 - **Full screen.** A maximised window gets the whole screen. Rest the pointer at the top or bottom edge, and the menu bar
@@ -33,15 +35,23 @@
 
 Download `taranga.exe` from the releases, or build it, and run it. No installation, no administrator rights.
 
-It runs **beside** the Windows taskbar and changes nothing. To hide the taskbar, click the wave at the top left and choose
-*Hide the Windows taskbar*. A small guard process brings it back if Taranga ends for any reason. If you ever need to
+It runs **beside** the Windows taskbar. While it runs, Windows' own minimise animation is off; it comes back when
+Taranga ends. To hide the taskbar, click the wave at the top left and choose
+*Hide Windows Taskbar*. A small guard process brings it back if Taranga ends for any reason. If you ever need to
 do that by hand:
 
 ```
 taranga --restore
 ```
 
-To remove Taranga: untick *Start with Windows* if you used it, quit, then delete the file and `%APPDATA%\Taranga`.
+To remove Taranga: untick *Open at Login* if you used it, quit, then delete the file and `%APPDATA%\Taranga`.
+
+## Updates
+
+Copies from the releases page look for a new version every three hours, check it, put it in place, and change to it when
+you have been away for a minute and a half. Or choose *Restart to Use …* behind the wave. The version before stays next to
+the program as `taranga-previous.exe`; to go back, untick *Update Automatically* and swap the two names. Copies you build
+yourself do not update.
 
 The program is not signed, so Windows SmartScreen may warn. On a work computer, ask your IT department first.
 
@@ -54,7 +64,7 @@ Windows Settings and affects all programs.
 ## Settings
 
 Most are in the menu behind the wave, also a picture of your own for that corner. The rest are in `%APPDATA%\Taranga\config.txt`: icon size, magnification,
-menu bar on or off, and the pinned apps.
+minimise effect, updates, menu bar on or off, and the pinned apps.
 
 ## Build
 
@@ -78,8 +88,14 @@ The program is `target\release\taranga.exe`.
 
 ## Privacy
 
-No telemetry, no account, no update check. Taranga itself never uses the network. Search reads file *names*, never
+No telemetry, no account. Taranga itself uses the network for one thing: asking GitHub for a new version, which tells
+GitHub your IP address as any visit does. *Update Automatically* turns it off. Search reads file *names*, never
 contents, and keeps them in memory. Choosing "Search the web" opens Google in your browser.
+
+## Taking part
+
+Reports, ideas and code are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the few rules; people follow the
+[code of conduct](CODE_OF_CONDUCT.md); weaknesses go to [SECURITY.md](SECURITY.md).
 
 ## Licence
 

@@ -25,6 +25,30 @@ Mouse messages (raw input, only registered during this time) tell when the point
 Explorer shows a hidden taskbar again when the pointer touches the edge. So besides being hidden it is made fully
 transparent and click-through; every way of giving it back undoes that first.
 
+## Windows into icons
+
+The compositor can show a live picture of a window, also a minimised one, inside a window of ours (`DwmRegisterThumbnail`).
+The genie is 40 to 200 such pictures, each showing one row. The graphics card scales them; we only say where they go. No
+pixels of other programs are read, so there is nothing to copy and nothing to leak.
+
+The animation of Windows itself would run at the same time. It is switched off for the session with a note, and given
+back by us or the guard.
+
+## Updates
+
+`update.rs` asks for the newest release of the repository that built this copy; the workflow bakes the address and the
+version in. The file must match the SHA-256 GitHub names. A running program cannot be overwritten but can be renamed, so
+the old one steps aside as `taranga-previous.exe`. The new copy is started with `--after <process>` and waits for the old
+one to give back the taskbar and end. No version is installed twice, so a mislabelled release cannot cause a loop.
+
+## What wakes us
+
+Windows reports every step of the pointer as an object that moved. Hooked for all programs, that would wake the main loop
+hundreds of times a second. So moves are only heard from the program in front, and the hook follows it.
+
+Which program a window belongs to is asked once and remembered; the question needs a process handle, or for Store apps
+Explorer.
+
 ## Choices
 
 **Rust, not assembly.** Rust compiles to machine code with no runtime or garbage collector. What people see as lag
@@ -64,7 +88,7 @@ search, nearly opaque).
 
 | Where | What |
 |---|---|
-| `crates/core` | springs, dock layout, sums, search ranking, settings file. No Windows, no `unsafe` |
+| `crates/core` | springs, dock layout, genie, sums, release feed, search ranking, settings file. No Windows, no `unsafe` |
 | `crates/paint` | shapes, glass, shadows, pictures. No Windows, no `unsafe` |
 | `crates/shell/app.rs` | start, main loop, wiring |
 | `dock.rs`, `bar.rs`, `finder.rs` | the three things people see |
@@ -73,5 +97,7 @@ search, nearly opaque).
 | `win.rs`, `text.rs` | see-through windows, event queue, text |
 | `apps.rs` | open windows, starting and closing programs |
 | `worker.rs` | everything slow |
+| `genie.rs` | windows flowing into icons |
+| `update.rs` | new versions |
 | `wifi.rs` | networks around, joining known ones |
 | `taskbar.rs` | hiding the taskbar, the guard, space at the screen edges |
