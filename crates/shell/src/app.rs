@@ -173,6 +173,8 @@ struct App {
     panel: Panel,
     calendar: Calendar,
     genie: Genie,
+    /// The program whose moving windows we hear of.
+    followed: (HWINEVENTHOOK, u32),
     /// The menu came from the dock, not from the bar.
     from_dock: bool,
     /// The window in front that is not ours.
@@ -216,6 +218,7 @@ fn run() -> Result<()> {
         panel: Panel::new()?,
         calendar: Calendar::new()?,
         genie: Genie::default(),
+        followed: Default::default(),
         from_dock: false,
         behind: None,
         fullscreen: false,
@@ -245,7 +248,6 @@ fn run() -> Result<()> {
         let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         for (a, b) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
@@ -687,6 +689,7 @@ impl App {
         // Our own menus and search do not change which program is in front.
         if pid != std::process::id() {
             self.behind = (!front.is_invalid()).then_some(front);
+            self.follow(pid);
         }
         let active = self.behind;
         let running = apps::running();
@@ -730,6 +733,23 @@ impl App {
         if !self.finder.open {
             let used: Vec<String> = self.dock.targets().map(String::from).collect();
             self.cx.keep_icons(|k| used.iter().any(|u| u == k));
+        }
+    }
+
+    /// Hear when windows of this program move. Only the program in front: asked of all, it
+    /// would wake us for every step of the pointer, which counts as an object that moves.
+    fn follow(&mut self, pid: u32) {
+        if self.followed.1 == pid {
+            return;
+        }
+        unsafe {
+            if !self.followed.0.is_invalid() {
+                let _ = UnhookWinEvent(self.followed.0);
+            }
+            let (e, flags) = (EVENT_OBJECT_LOCATIONCHANGE, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            // Program 0 would mean all of them.
+            let hook = (pid != 0).then(|| SetWinEventHook(e, e, None, Some(window_event), pid, 0, flags));
+            self.followed = (hook.unwrap_or_default(), pid);
         }
     }
 

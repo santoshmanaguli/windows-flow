@@ -1,7 +1,7 @@
 //! Which programs have windows, and how to start, show and close them.
 
 use crate::win::{from_wide, wide};
-use std::{collections::HashMap, path::Path};
+use std::{cell::RefCell, collections::HashMap, path::Path};
 use windows::{
     core::{Interface, BOOL, PCWSTR, PWSTR},
     Win32::{
@@ -61,6 +61,7 @@ pub fn running() -> Vec<Running> {
         let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
     }
     let mut out: Vec<Running> = Vec::new();
+    KNOWN.with_borrow_mut(|k| k.retain(|h, _| all.contains(&HWND(*h as *mut _))));
     for h in all.into_iter().filter(|h| is_app_window(*h)) {
         let Some(target) = target_of(h) else { continue };
         let key = target.to_lowercase();
@@ -72,15 +73,34 @@ pub fn running() -> Vec<Running> {
     out
 }
 
+thread_local! {
+    /// Which program a window belongs to never changes, and asking costs a process handle
+    /// or, for Store apps, a question to Explorer. The process number is kept as well,
+    /// because Windows gives the number of a closed window to a new one some day.
+    static KNOWN: RefCell<HashMap<isize, (u32, String)>> = RefCell::default();
+}
+
 /// What to open to get the program of this window: an .exe path or an entry of the
 /// apps folder.
 pub fn target_of(h: HWND) -> Option<String> {
+    let mut pid = 0;
     unsafe {
-        let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        if pid == std::process::id() {
-            return None;
-        }
+    }
+    if pid == std::process::id() {
+        return None;
+    }
+    let key = h.0 as isize;
+    let known = KNOWN.with_borrow(|k| k.get(&key).filter(|(p, _)| *p == pid).map(|(_, t)| t.clone()));
+    known.or_else(|| {
+        let target = ask_target(h, pid)?;
+        KNOWN.with_borrow_mut(|k| k.insert(key, (pid, target.clone())));
+        Some(target)
+    })
+}
+
+fn ask_target(h: HWND, pid: u32) -> Option<String> {
+    unsafe {
         let mut class = [0u16; 64];
         let n = GetClassNameW(h, &mut class);
         if from_wide(&class[..n as usize]) == "ApplicationFrameWindow" {
