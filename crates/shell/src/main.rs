@@ -23,6 +23,8 @@ mod menu;
 #[cfg(windows)]
 mod panel;
 #[cfg(windows)]
+mod settings;
+#[cfg(windows)]
 mod sheet;
 #[cfg(windows)]
 mod store;

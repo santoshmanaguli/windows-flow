@@ -36,6 +36,11 @@ pub enum Act {
     AutoUpdate,
     FinishUpdate,
     CheckUpdate,
+    Settings,
+    MenuBar,
+    SearchFiles,
+    /// All settings but the programs in the dock.
+    Reset,
     Calendar,
     WifiMenu,
     WifiFlyout,
@@ -70,10 +75,14 @@ pub enum Act {
 impl Act {
     pub fn from_id(id: usize) -> Option<Act> {
         use Act::*;
-        const ALL: [Act; 42] = [
+        const ALL: [Act; 46] = [
             AutoUpdate,
             FinishUpdate,
             CheckUpdate,
+            Settings,
+            MenuBar,
+            SearchFiles,
+            Reset,
             Calendar,
             WifiMenu,
             WifiFlyout,

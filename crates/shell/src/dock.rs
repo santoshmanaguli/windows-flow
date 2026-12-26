@@ -607,7 +607,7 @@ impl Dock {
                 .line()
                 .add(Act::HideTaskbar as usize, "Hide Windows Taskbar", c.hide_taskbar)
                 .line()
-                .add(Act::EditSettings as usize, "Taranga Settings File\u{2026}", false)
+                .add(Act::Settings as usize, "Taranga Settings\u{2026}", false)
                 .add(Act::Quit as usize, "Quit Taranga", false);
             return (list, at);
         };

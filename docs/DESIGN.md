@@ -101,6 +101,7 @@ search, nearly opaque).
 | `win.rs`, `text.rs` | see-through windows, event queue, text |
 | `apps.rs` | open windows, starting and closing programs |
 | `worker.rs` | everything slow |
+| `settings.rs` | the settings window |
 | `genie.rs` | windows flowing into icons |
 | `update.rs` | new versions |
 | `wifi.rs` | networks around, joining known ones |

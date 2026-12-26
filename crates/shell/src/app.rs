@@ -10,6 +10,7 @@ use crate::{
     genie::{self, Genie},
     menu::Menu,
     panel::Panel,
+    settings::Settings,
     store, taskbar,
     update::{self, VERSION},
     wifi,
@@ -22,7 +23,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
     time::{Duration, Instant},
 };
-use taranga_core::config::{ICON_MAX, ICON_MIN};
+use taranga_core::config::{Config, ICON_MAX, ICON_MIN};
 use windows::{
     core::{w, Result, PCWSTR},
     Win32::{
@@ -172,6 +173,7 @@ struct App {
     menu: Menu,
     panel: Panel,
     calendar: Calendar,
+    settings: Settings,
     genie: Genie,
     /// The program whose moving windows we hear of.
     followed: (HWINEVENTHOOK, u32),
@@ -218,6 +220,7 @@ fn run() -> Result<()> {
         menu: Menu::new()?,
         panel: Panel::new()?,
         calendar: Calendar::new()?,
+        settings: Settings::new()?,
         genie: Genie::default(),
         followed: Default::default(),
         from_dock: false,
@@ -332,8 +335,12 @@ impl App {
             if self.calendar.sheet.surf.visible && (k || self.calendar.sheet.dirty) {
                 self.calendar.paint(&mut self.cx);
             }
+            let t = self.settings.step(dt, &self.cx);
+            if self.settings.sheet.surf.visible && (t || self.settings.sheet.dirty) {
+                self.settings.paint(&mut self.cx);
+            }
             let g = self.genie.step(dt, late);
-            moving = d || b || f || m || p || k || g;
+            moving = d || b || f || m || p || k || g || t;
             if moving {
                 // Wait until the screen has taken this frame.
                 let t = Instant::now();
@@ -367,7 +374,32 @@ impl App {
                 return self.close_sheets();
             }
         }
+        let form = self.settings.sheet.surf.hwnd;
         match e {
+            Event::Down(h, x, y) | Event::Move(h, x, y) if h == form => {
+                let down = matches!(e, Event::Down(..));
+                let s = &mut self.settings;
+                if if down { s.down(&mut self.cx, x, y) } else { s.moved(&mut self.cx, x, y) } {
+                    self.arrange();
+                }
+            }
+            Event::Leave(h) if h == form => self.settings.left(),
+            Event::Click(h, x, y) if h == form => {
+                if let Some(a) = self.settings.click(&mut self.cx, x, y) {
+                    self.act(a);
+                }
+                store::save_config(&self.cx.cfg);
+                self.settings.refresh(self.bar.login);
+                if !self.settings.sheet.open {
+                    self.give_back();
+                }
+            }
+            Event::Key(k) if self.settings.sheet.open && unsafe { GetForegroundWindow() } == form => {
+                self.settings.key(&self.cx, k);
+                if !self.settings.sheet.open {
+                    self.give_back();
+                }
+            }
             Event::Move(h, x, y) if h == menu => self.menu.moved(&self.cx, x, y),
             Event::Leave(h) if h == menu => self.menu.left(),
             Event::Click(h, x, y) | Event::Menu(h, x, y) if h == menu => {
@@ -622,7 +654,12 @@ impl App {
     /// Return the keyboard to the window that had it.
     fn give_back(&self) {
         let front = unsafe { GetForegroundWindow() };
-        let ours = [self.menu.sheet.surf.hwnd, self.panel.sheet.surf.hwnd, self.calendar.sheet.surf.hwnd];
+        let ours = [
+            self.menu.sheet.surf.hwnd,
+            self.panel.sheet.surf.hwnd,
+            self.calendar.sheet.surf.hwnd,
+            self.settings.sheet.surf.hwnd,
+        ];
         if let Some(h) = self.behind.filter(|_| ours.contains(&front)) {
             unsafe {
                 let _ = SetForegroundWindow(h);
@@ -648,6 +685,7 @@ impl App {
                 }
                 News::Mark(path) => {
                     self.cx.cfg.mark = Some(path);
+                    self.settings.refresh(self.bar.login);
                     store::save_config(&self.cx.cfg);
                     self.bar.dirty = true;
                 }
@@ -670,7 +708,12 @@ impl App {
                     self.cx.glass = g;
                     self.dock.reglass(&self.cx);
                     self.bar.dirty = true;
-                    for s in [&mut self.menu.sheet, &mut self.panel.sheet, &mut self.calendar.sheet] {
+                    for s in [
+                        &mut self.menu.sheet,
+                        &mut self.panel.sheet,
+                        &mut self.calendar.sheet,
+                        &mut self.settings.sheet,
+                    ] {
                         if s.open {
                             s.reglass(&self.cx);
                         }
@@ -936,6 +979,22 @@ impl App {
                 return;
             }
             Act::WaveMark => c.mark = None,
+            Act::Settings => return self.settings.open(&mut self.cx, self.bar.login),
+            Act::MenuBar => c.menu_bar = !c.menu_bar,
+            Act::SearchFiles => {
+                c.search_files = !c.search_files;
+                if !c.search_files {
+                    self.finder.set_files(Vec::new());
+                }
+            }
+            Act::Reset => {
+                *c = Config { pins: c.pins.take(), ..Config::default() };
+                if !self.immersive {
+                    taskbar::restore();
+                }
+                genie::take_over();
+                self.refresh();
+            }
             Act::SystemSettings => return apps::open("ms-settings:"),
             Act::BatterySettings => return apps::open("ms-settings:batterysaver"),
             Act::HideApp => return self.bar.windows.iter().for_each(|h| apps::minimize(*h)),
@@ -1006,6 +1065,7 @@ impl App {
             }
         }
         store::save_config(&self.cx.cfg);
+        self.settings.refresh(self.bar.login);
         self.bar.dirty = true;
         self.arrange();
     }

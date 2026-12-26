@@ -77,6 +77,17 @@ impl Sheet {
         self.dirty = true;
     }
 
+    /// Move by this many pixels, for a sheet that is dragged.
+    pub fn shift(&mut self, cx: &Cx, x: i32, y: i32) {
+        let edge = (EDGE * cx.scale) as i32;
+        let s = cx.screen;
+        // Its head has to stay where the pointer can get it.
+        let top = s.top - edge;
+        self.pos.0 = (self.pos.0 + x).clamp(s.left - self.surf.w * 2 / 3, s.right - self.surf.w / 3);
+        self.pos.1 = (self.pos.1 + y).clamp(top, (s.bottom - 2 * edge).max(top));
+        self.reglass(cx);
+    }
+
     /// Be there at once, for new contents in a sheet that is already open.
     pub fn settle(&mut self) {
         self.show.snap(1.0);

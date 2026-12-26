@@ -348,7 +348,6 @@ impl Bar {
     pub fn menu(&self, cx: &Cx) -> (List, At) {
         let part = self.open.unwrap_or(Part::Logo);
         let l = List::default();
-        let c = &cx.cfg;
         let list = match part {
             Part::Net => self.network_list(l),
             Part::App if self.windows.is_empty() => l
@@ -386,39 +385,27 @@ impl Bar {
                     .line()
                     .act(Act::BatterySettings, "Battery Settings\u{2026}")
             }
-            _ => l
-                .act(Act::About, "About Taranga")
-                .line()
-                .act(Act::SystemSettings, "Windows Settings\u{2026}")
-                .act(Act::EditSettings, "Taranga Settings File\u{2026}")
-                .act(Act::ChooseMark, "Choose Corner Picture\u{2026}")
-                .line()
-                .tick(Act::AutoHide, "Hide Dock Automatically", c.auto_hide)
-                .tick(Act::Magnify, "Dock Magnification", c.magnify > 1.0)
-                .tick(Act::FullScreen, "Full Screen When Maximised", c.full_screen)
-                .tick(Act::Genie, "Minimise into Dock Icon", c.genie)
-                .tick(Act::HideTaskbar, "Hide Windows Taskbar", c.hide_taskbar)
-                .tick(Act::Clock24, "24-Hour Clock", c.clock_24h)
-                .tick(Act::Login, "Open at Login", self.login)
-                .tick_if(update::possible(), Act::AutoUpdate, "Update Automatically", c.auto_update)
-                .line()
-                .act(Act::Sleep, "Sleep")
-                .act(Act::Restart, "Restart\u{2026}")
-                .act(Act::ShutDown, "Shut Down\u{2026}")
-                .line()
-                .act(Act::Lock, "Lock Screen")
-                .hint("Win+L")
-                .line()
-                .act(Act::Quit, "Quit Taranga"),
-        };
-        let list = match (&self.updated, part) {
-            (None, Part::Logo) if update::possible() => list.act(Act::CheckUpdate, "Check for Updates"),
-            (Some(v), Part::Logo) => list.line().act(Act::FinishUpdate, &format!("Restart to Use {v}")),
-            _ => list,
-        };
-        let list = match (&c.mark, part) {
-            (Some(_), Part::Logo) => list.line().act(Act::WaveMark, "Use the Wave Again"),
-            _ => list,
+            _ => match &self.updated {
+                Some(v) => {
+                    l.act(Act::About, "About Taranga").act(Act::FinishUpdate, &format!("Restart to Use {v}"))
+                }
+                None if update::possible() => {
+                    l.act(Act::About, "About Taranga").act(Act::CheckUpdate, "Check for Updates")
+                }
+                None => l.act(Act::About, "About Taranga"),
+            }
+            .line()
+            .act(Act::Settings, "Taranga Settings\u{2026}")
+            .act(Act::SystemSettings, "Windows Settings\u{2026}")
+            .line()
+            .act(Act::Sleep, "Sleep")
+            .act(Act::Restart, "Restart\u{2026}")
+            .act(Act::ShutDown, "Shut Down\u{2026}")
+            .line()
+            .act(Act::Lock, "Lock Screen")
+            .hint("Win+L")
+            .line()
+            .act(Act::Quit, "Quit Taranga"),
         };
         let x = self.parts.iter().find(|p| p.0 == part).map_or(0.0, |p| p.1.x);
         let y = self.pos.1 + self.surf.h + (2.0 * cx.scale) as i32;
