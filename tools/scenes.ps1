@@ -81,11 +81,13 @@ Start-Sleep -Milliseconds 200; Picture "42-dragging"
 Say "pins before: $before"; Say "pins after: $(Pins)"
 Check "dragging changes the order" ((Pins) -ne $before)
 Click (Icon 4) 680 $true; Start-Sleep 1; Picture "43-dock-menu"; Press 0x1B; Start-Sleep 1
-Click 512 760 | Out-Null; Start-Sleep 1; Press 0x1B
 
 # Notepad is the first in the list.
-Click 28 14; Start-Sleep 1; Click 90 212; Start-Sleep 1; Click 50 82; Start-Sleep 2
-Click 581 414; Start-Sleep 2
+Click 28 14; Start-Sleep 1; Click 90 212; Start-Sleep 1; Click 50 82; Start-Sleep 1
+$ask = [U]::FindWindow("#32770", "Force Quit")
+Check "Force Quit asks first" ($ask -ne 0)
+# Windows does not always put the question in the same place.
+$q = Rect $ask; Click ($q.L + 264) ($q.T + 130); Start-Sleep 2
 Picture "44-after-force-quit"; Check "Force Quit ends the program" ($n.HasExited)
 $n = Start-Process notepad -PassThru; $h = Main-Window $n; Start-Sleep 1
 
