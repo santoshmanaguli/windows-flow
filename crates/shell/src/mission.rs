@@ -117,14 +117,11 @@ impl Mission {
             let _ = SetForegroundWindow(stage.surf.hwnd);
             let _ = SetFocus(Some(stage.surf.hwnd));
         }
-        if let Ok(mut marks) = Surface::new(w!("Mission Control Marks"), false) {
-            marks.resize(screen.right - screen.left, screen.bottom - screen.top);
+        if let Ok(marks) = Surface::new(w!("Mission Control Marks"), false) {
             unsafe {
                 let style = GetWindowLongPtrW(marks.hwnd, GWL_EXSTYLE);
                 SetWindowLongPtrW(marks.hwnd, GWL_EXSTYLE, style | WS_EX_TRANSPARENT.0 as isize);
             }
-            marks.present(screen.left, screen.top, 1.0);
-            marks.show(true);
             self.marks = Some(marks);
         }
         self.stage = Some(stage);
@@ -180,7 +177,8 @@ impl Mission {
         // On a slow computer rather a little longer than in leaps.
         let busy = self.way.step(dt.min(1.0 / 28.0));
         self.place();
-        if self.dirty {
+        // The frame waits for the windows to be where it is.
+        if self.dirty && (self.way.target < 0.5 || self.way.value > 0.96) {
             self.paint(cx);
         }
         if !busy && self.way.target < 0.5 {
@@ -239,29 +237,42 @@ impl Mission {
         let hot = self.hot.filter(|_| self.way.target > 0.5).and_then(|i| self.items.get(i));
         let empty = self.items.is_empty() && self.way.target > 0.5;
         let Some(marks) = &mut self.marks else { return };
-        let (f, w, h) = (cx.scale, marks.w as f32, marks.h as f32);
-        let mut c = marks.canvas();
-        c.clear();
-        let text = match hot {
+        let f = cx.scale;
+        let (text, frame) = match hot {
             Some(i) => {
                 let s = i.spot;
                 let r = Rect::new(s[0], s[1], s[2] - s[0], s[3] - s[1]).grow(4.0 * f);
-                c.outline(r, 11.0 * f, 4.0 * f, Color::rgb(0x0a84ff));
-                Some((i.title.as_str(), (s[0] + s[2]) / 2.0, s[3] + 6.0 * f))
+                (i.title.as_str(), Some(r))
             }
-            None if empty => Some(("No windows are open", w / 2.0, h / 2.0)),
-            None => None,
+            None if empty => ("No windows are open", None),
+            None => return marks.show(false),
         };
-        if let Some((text, x, y)) = text {
-            let m = cx.text.get(text, 13.0 * f, true, 420.0 * f);
-            let (bw, bh) = (m.w as f32 + 26.0 * f, 28.0 * f);
-            let r =
-                Rect::new((x - bw / 2.0).clamp(8.0, (w - bw - 8.0).max(8.0)), y.min(h - bh - 8.0), bw, bh);
-            let screen = (cx.screen.left, cx.screen.top);
-            let strip = cx.strip(Material::Thick, screen, w as i32, h as i32);
-            cx.plate(&mut c, r, bh / 2.0, &strip, Material::Thick, 10.0 * f);
-            c.mask(&m, r.x + 13.0 * f, r.y + (bh - m.h as f32) / 2.0, cx.ink());
+        // In pixels of the screen. The window is only as big as what it shows.
+        let (w, h) = (cx.width() as f32, cx.height() as f32);
+        let m = cx.text.get(text, 13.0 * f, true, 420.0 * f);
+        let (bw, bh) = (m.w as f32 + 26.0 * f, 28.0 * f);
+        let (x, y) = frame.map_or((w / 2.0, h / 2.0), |r| (r.x + r.w / 2.0, r.bottom() + 2.0 * f));
+        let x = (x - bw / 2.0).clamp(8.0, (w - bw - 8.0).max(8.0));
+        let label = Rect::new(x, y.min(h - bh - 8.0), bw, bh);
+        let seen = frame.unwrap_or(label);
+        let room = 24.0 * f;
+        let (left, top) = (seen.x.min(label.x) - room, seen.y.min(label.y) - room);
+        let (right, foot) =
+            (seen.right().max(label.right()) + room, seen.bottom().max(label.bottom()) + room);
+        let (left, top) = (left.floor(), top.floor());
+        marks.resize((right - left).ceil() as i32, (foot - top).ceil() as i32);
+        let at = (cx.screen.left + left as i32, cx.screen.top + top as i32);
+        let strip = cx.strip(Material::Thick, at, marks.w, marks.h);
+        let mut c = marks.canvas();
+        c.clear();
+        if let Some(r) = frame {
+            let r = Rect { x: r.x - left, y: r.y - top, ..r };
+            c.outline(r, 11.0 * f, 4.0 * f, Color::rgb(0x0a84ff));
         }
-        marks.present(cx.screen.left, cx.screen.top, 1.0);
+        let r = Rect { x: label.x - left, y: label.y - top, ..label };
+        cx.plate(&mut c, r, bh / 2.0, &strip, Material::Thick, 10.0 * f);
+        c.mask(&m, r.x + 13.0 * f, r.y + (bh - m.h as f32) / 2.0, cx.ink());
+        marks.present(at.0, at.1, 1.0);
+        marks.show(true);
     }
 }

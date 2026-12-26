@@ -76,9 +76,7 @@ pub struct Stage {
 impl Stage {
     /// Clear as air: only what is put on it can be seen.
     pub fn clear(area: RECT) -> Option<Self> {
-        let mut surf = Surface::new(w!("Windows Flow Window"), false).ok()?;
-        surf.resize(area.right - area.left, area.bottom - area.top);
-        surf.present(area.left, area.top, 1.0);
+        let surf = Surface::bare(w!("Windows Flow Window"), false, area).ok()?;
         Self::through(&surf);
         Some(Self { surf, area, _back: Vec::new() })
     }
@@ -86,12 +84,31 @@ impl Stage {
     /// The desktop as it is, but without `gone`. For a window that is there already and
     /// shall be seen coming.
     pub fn desktop(area: RECT, gone: HWND) -> Option<Self> {
-        let mut stage = Self::wallpaper(area, w!("Windows Flow Window"), false)?;
+        // Only what can be seen, for every picture costs the graphics card time. The front
+        // window comes first; what lies behind one that fills the area is of no interest.
+        let mut seen = Vec::new();
+        let mut filled = false;
+        for h in apps::shown().into_iter().filter(|h| *h != gone) {
+            let r = frame(h);
+            if r.left < area.right && r.right > area.left && r.top < area.bottom && r.bottom > area.top {
+                seen.push((h, r));
+            }
+            filled =
+                r.left <= area.left && r.right >= area.right && r.top <= area.top && r.bottom >= area.bottom;
+            if filled {
+                break;
+            }
+        }
+        let title = w!("Windows Flow Window");
+        let mut stage = if filled {
+            Self { surf: Surface::bare(title, false, area).ok()?, area, _back: Vec::new() }
+        } else {
+            Self::wallpaper(area, title, false)?
+        };
         Self::through(&stage.surf);
-        // From the back to the front.
-        for h in apps::shown().into_iter().rev().filter(|h| *h != gone) {
+        for (h, r) in seen.into_iter().rev() {
             if let Some(p) = Picture::new(stage.surf.hwnd, h) {
-                p.put(moved(frame(h), -area.left, -area.top), None, 1.0);
+                p.put(moved(r, -area.left, -area.top), None, 1.0);
                 stage._back.push(p);
             }
         }
@@ -100,8 +117,7 @@ impl Stage {
 
     /// Nothing but the wallpaper, with what lies on it.
     pub fn wallpaper(area: RECT, title: PCWSTR, focusable: bool) -> Option<Self> {
-        let mut surf = Surface::new(title, focusable).ok()?;
-        surf.solid(area);
+        let surf = Surface::bare(title, focusable, area).ok()?;
         let mut back = Vec::new();
         unsafe {
             if let Ok(h) = FindWindowW(w!("Progman"), None) {

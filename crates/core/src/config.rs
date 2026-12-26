@@ -20,6 +20,21 @@ impl Look {
     }
 }
 
+/// Whether things move. Automatic is what Windows is set to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Motion {
+    Auto,
+    On,
+    Off,
+}
+
+impl Motion {
+    const NAMES: [(Motion, &str); 3] = [(Motion::Auto, "auto"), (Motion::On, "on"), (Motion::Off, "off")];
+    pub fn name(self) -> &'static str {
+        Self::NAMES.iter().find(|n| n.0 == self).map_or("auto", |n| n.1)
+    }
+}
+
 /// What happens when the pointer is pushed into a corner of the screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Corner {
@@ -77,6 +92,11 @@ pub struct Config {
     pub clock_24h: bool,
     pub battery_percent: bool,
     pub look: Look,
+    /// Liquid Glass from 0, clear, to 1, tinted.
+    pub glass: f32,
+    pub motion: Motion,
+    /// Show in the menu bar what is playing.
+    pub live: bool,
     /// Top left, top right, bottom left, bottom right.
     pub corners: [Corner; 4],
     /// Top left of the bar: nothing is the icon of this Windows, `WAVE`, or a picture.
@@ -96,11 +116,14 @@ impl Default for Config {
             auto_hide: false,
             full_screen: true,
             genie: true,
-            hide_taskbar: false,
+            hide_taskbar: true,
             menu_bar: true,
             clock_24h: false,
             battery_percent: false,
             look: Look::Auto,
+            glass: 0.5,
+            motion: Motion::Auto,
+            live: true,
             corners: [Corner::Nothing; 4],
             mark: None,
             search_files: true,
@@ -135,11 +158,16 @@ impl Config {
                 "auto_hide" => c.auto_hide = flag(c.auto_hide),
                 "genie" => c.genie = flag(c.genie),
                 "full_screen" => c.full_screen = flag(c.full_screen),
-                "hide_taskbar" => c.hide_taskbar = flag(c.hide_taskbar),
+                // Until 0.8 this was `hide_taskbar`, which stood in every file as false whether
+                // anyone had chosen that or not. So the old name counts for nothing.
+                "keep_taskbar" => c.hide_taskbar = !flag(!c.hide_taskbar),
                 "menu_bar" => c.menu_bar = flag(c.menu_bar),
                 "clock_24h" => c.clock_24h = flag(c.clock_24h),
                 "battery_percent" => c.battery_percent = flag(c.battery_percent),
                 "look" => c.look = Look::NAMES.iter().find(|n| n.1 == value).map_or(c.look, |n| n.0),
+                "glass" => c.glass = number(c.glass, 0.0, 1.0),
+                "motion" => c.motion = Motion::NAMES.iter().find(|n| n.1 == value).map_or(c.motion, |n| n.0),
+                "live_activities" => c.live = flag(c.live),
                 k @ ("corner_top_left"
                 | "corner_top_right"
                 | "corner_bottom_left"
@@ -166,9 +194,11 @@ impl Config {
              \n# Dock\nicon_size = {}\nmagnify = {}\nauto_hide = {}\n\
              \n# Maximised windows use the whole screen, dock and bar come at its edges\nfull_screen = {}\n\
              \n# Minimised windows flow into their icon in the dock\ngenie = {}\n\
-             \n# Windows taskbar: true hides it while Windows Flow runs\nhide_taskbar = {}\n\
-             \n# Menu bar\nmenu_bar = {}\nclock_24h = {}\nbattery_percent = {}\n# Top left: empty is the icon of Windows, or wave, or a picture\nmark = {}\n\
+             \n# Keep the Windows taskbar beside the dock\nkeep_taskbar = {}\n\
+             \n# Menu bar\nmenu_bar = {}\nclock_24h = {}\nbattery_percent = {}\nlive_activities = {}\n# Top left: empty is the icon of Windows, or wave, or a picture\nmark = {}\n\
              \n# auto (as Windows), light or dark\nlook = {}\n\
+             \n# Glass from 0 (clear) to 1 (tinted)\nglass = {}\n\
+             \n# Animations: auto (as Windows), on or off\nmotion = {}\n\
              \n# Hot corners: nothing, mission_control, desktop, apps, search, notifications or lock\n\
              corner_top_left = {}\ncorner_top_right = {}\ncorner_bottom_left = {}\ncorner_bottom_right = {}\n\
              \n# Search file names in Desktop, Documents and Downloads\nsearch_files = {}\n\
@@ -178,12 +208,15 @@ impl Config {
             self.auto_hide,
             self.full_screen,
             self.genie,
-            self.hide_taskbar,
+            !self.hide_taskbar,
             self.menu_bar,
             self.clock_24h,
             self.battery_percent,
+            self.live,
             self.mark.as_deref().unwrap_or(""),
             self.look.name(),
+            self.glass,
+            self.motion.name(),
             self.corners[0].key(),
             self.corners[1].key(),
             self.corners[2].key(),
@@ -210,6 +243,9 @@ mod tests {
         let c = Config {
             icon_size: 40.0,
             auto_hide: true,
+            glass: 0.25,
+            motion: Motion::On,
+            live: false,
             mark: Some(r"D:\pictures\om.png".into()),
             pins: Some(vec![r"C:\a=b\x.exe".into(), "shell:AppsFolder\\X!App".into()]),
             ..Config::default()

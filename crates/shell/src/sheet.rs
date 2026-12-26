@@ -26,6 +26,7 @@ pub struct Sheet {
     pos: (i32, i32),
     /// Comes up from the dock instead of down from the bar.
     upward: bool,
+    /// Its picture has to be painted again. Coming and going needs no painting.
     pub dirty: bool,
 }
 
@@ -155,9 +156,21 @@ impl Sheet {
             cx.plate(&mut c, r, round, &self.strip, self.material, 24.0 * cx.scale);
         }
         draw(&mut c, cx, &self.strip, r);
+        let (y, k) = self.stands(cx);
+        self.surf.present(self.pos.0, y, k);
+        self.dirty = false;
+    }
+
+    /// Height on the screen and strength, while it comes or goes.
+    fn stands(&self, cx: &Cx) -> (i32, f32) {
         let k = self.show.value.clamp(0.0, 1.0);
         let slide = ((1.0 - k) * 6.0 * cx.scale) as i32 * if self.upward { 1 } else { -1 };
-        self.surf.present(self.pos.0, self.pos.1 + slide, k);
-        self.dirty = false;
+        (self.pos.1 + slide, k)
+    }
+
+    /// Come or go with the picture as it was last painted.
+    pub fn fade(&self, cx: &Cx) {
+        let (y, k) = self.stands(cx);
+        self.surf.fade(self.pos.0, y, k);
     }
 }

@@ -3,7 +3,7 @@
 use crate::win::{from_wide, wide};
 use std::{cell::RefCell, collections::HashMap, path::Path};
 use windows::{
-    core::{Interface, BOOL, PCWSTR, PWSTR},
+    core::{w, Interface, BOOL, PCWSTR, PWSTR},
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
@@ -36,6 +36,28 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
 }
 
 /// Would Alt+Tab show this window?
+/// Programs made with Chromium (Chrome, Edge, VS Code and many more) paint in a window inside
+/// their window, always at its top left. When the space at the edge of the screen changes at
+/// the wrong moment, that inner window can be left a menu bar's height too high, with the
+/// tabs off the screen, and nothing brings it back. So put it where it belongs.
+pub fn mend(h: HWND) {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            return;
+        }
+        let mut last = None;
+        while let Ok(inner) = FindWindowExW(Some(h), last, w!("Intermediate D3D Window"), None) {
+            last = Some(inner);
+            let (mut r, mut o) = (RECT::default(), POINT::default());
+            let known = GetWindowRect(inner, &mut r).is_ok() && ClientToScreen(h, &mut o).as_bool();
+            if known && (r.left, r.top) != (o.x, o.y) {
+                let same = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                let _ = SetWindowPos(inner, None, 0, 0, 0, 0, same);
+            }
+        }
+    }
+}
+
 /// Is this the desktop itself, with its icons?
 pub fn is_desktop(h: HWND) -> bool {
     let mut name = [0u16; 16];
@@ -146,7 +168,7 @@ fn ask_target(h: HWND, pid: u32) -> Option<String> {
 
 /// Wine, where we test, has no Store apps and ends programs that ask about them.
 fn on_wine() -> bool {
-    use windows::{core::s, core::w, Win32::System::LibraryLoader::*};
+    use windows::{core::s, Win32::System::LibraryLoader::*};
     static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *WINE.get_or_init(|| unsafe {
         let ntdll = GetModuleHandleW(w!("ntdll.dll"));
@@ -271,14 +293,7 @@ pub fn run(target: &str, args: &str) {
     // The shell may take its time, above all with network drives.
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        ShellExecuteW(
-            None,
-            windows::core::w!("open"),
-            PCWSTR(target.as_ptr()),
-            PCWSTR(args.as_ptr()),
-            None,
-            SW_SHOWNORMAL,
-        );
+        ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), PCWSTR(args.as_ptr()), None, SW_SHOWNORMAL);
     });
 }
 

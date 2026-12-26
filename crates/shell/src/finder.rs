@@ -4,12 +4,13 @@ use crate::{
     apps,
     cx::{Cx, Material},
     glyph,
+    live::ORANGE,
     menu::ACCENT,
     store,
-    win::{from_wide, wide, Surface},
+    win::{self, from_wide, wide, Event, Surface},
     worker::Entry,
 };
-use flow_core::{calc, motion::Spring, search};
+use flow_core::{calc, motion::Spring, search, timer};
 use flow_paint::Rect;
 use std::{collections::HashMap, time::Instant};
 use windows::{
@@ -43,6 +44,7 @@ enum Do {
     Open(String),
     Copy(String),
     Web(String),
+    Timer(u32),
 }
 
 struct Row {
@@ -192,6 +194,10 @@ impl Finder {
         if let Some(v) = calc::eval(&q) {
             let text = calc::show(v);
             self.rows.push(Row { title: format!("= {text}"), detail: "Copy".into(), act: Do::Copy(text) });
+        }
+        if let Some(s) = timer::parse(&q) {
+            let title = format!("Start a timer for {}", timer::show(s));
+            self.rows.push(Row { title, detail: "Timer".into(), act: Do::Timer(s) });
         }
         let used = |t: &str| (self.used.get(t).copied().unwrap_or(0) * 12).min(150) as i32;
         let mut hits: Vec<(i32, &Entry, &str)> = Vec::new();
@@ -344,6 +350,7 @@ impl Finder {
         let Some(row) = self.rows.get(i) else { return };
         match &row.act {
             Do::Copy(t) => copy(self.surf.hwnd, t),
+            Do::Timer(s) => win::push(Event::Countdown(*s)),
             Do::Web(q) => {
                 let coded: String = q
                     .bytes()
@@ -373,9 +380,11 @@ impl Finder {
             }
         }
         let mut busy = false;
-        for s in [&mut self.show, &mut self.height, &mut self.mark, &mut self.grown] {
+        for s in [&mut self.height, &mut self.mark, &mut self.grown] {
             busy |= s.step(dt);
         }
+        self.dirty |= busy;
+        busy |= self.show.step(dt);
         if !self.open && !busy && self.surf.visible {
             self.surf.show(false);
             self.rows.clear();
@@ -479,6 +488,10 @@ impl Finder {
                     c.circle(o, 13.0 * f, ink.alpha(0.12 * a));
                     glyph::lens(&mut c, o, f, ink.alpha(0.8 * a));
                 }
+                Do::Timer(_) => {
+                    c.circle(o, 13.0 * f, ORANGE.alpha(0.2 * a));
+                    glyph::timer(&mut c, o, f * 0.95, ORANGE.alpha(a));
+                }
                 Do::Copy(_) => {
                     c.circle(o, 13.0 * f, ink.alpha(0.12 * a));
                     for dy in [-2.4, 2.4] {
@@ -495,6 +508,13 @@ impl Finder {
         let drop = ((1.0 - show) * -8.0 * f) as i32;
         self.surf.present(self.pos.0, self.pos.1 + drop, show);
         self.dirty = false;
+    }
+
+    /// Come or go with the picture as it was last painted.
+    pub fn fade(&self, cx: &Cx) {
+        let show = self.show.value.clamp(0.0, 1.0);
+        let drop = ((1.0 - show) * -8.0 * cx.scale) as i32;
+        self.surf.fade(self.pos.0, self.pos.1 + drop, show);
     }
 }
 

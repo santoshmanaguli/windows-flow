@@ -5,7 +5,7 @@ use crate::{
     text::Text,
     worker::{Glass, Glasses, Workers, PICTURE},
 };
-use flow_core::config::{Config, Look, WAVE};
+use flow_core::config::{Config, Look, Motion, WAVE};
 use flow_paint::{Backdrop, Canvas, Color, Image, Rect};
 use std::{collections::HashMap, rc::Rc};
 use windows::{
@@ -55,6 +55,10 @@ pub enum Act {
     LookAuto,
     LookLight,
     LookDark,
+    MotionAuto,
+    MotionOn,
+    MotionOff,
+    LiveActivities,
     BatteryPercent,
     Corner0,
     Corner1,
@@ -95,7 +99,7 @@ pub enum Act {
 impl Act {
     pub fn from_id(id: usize) -> Option<Act> {
         use Act::*;
-        const ALL: [Act; 65] = [
+        const ALL: [Act; 69] = [
             AutoUpdate,
             FinishUpdate,
             CheckUpdate,
@@ -117,6 +121,10 @@ impl Act {
             LookAuto,
             LookLight,
             LookDark,
+            MotionAuto,
+            MotionOn,
+            MotionOff,
+            LiveActivities,
             BatteryPercent,
             Corner0,
             Corner1,
@@ -190,8 +198,10 @@ pub struct Cx {
     pub scale: f32,
     pub screen: RECT,
     pub dark: bool,
-    /// Windows is set to show no animations.
+    /// Show no animations.
     pub calm: bool,
+    /// Windows is set to show none.
+    pub windows_calm: bool,
     pub text: Text,
     pub glass: Box<Glasses>,
     pub names: Names,
@@ -209,6 +219,7 @@ impl Cx {
             screen: RECT::default(),
             dark: true,
             calm: false,
+            windows_calm: false,
             text: Text::default(),
             glass: Box::new(Glasses {
                 clear: Backdrop::plain(Color::rgb(0x34363c)),
@@ -244,7 +255,11 @@ impl Cx {
                 Some((&raw mut on).cast()),
                 Default::default(),
             );
-            self.calm = !on.as_bool();
+            self.windows_calm = !on.as_bool();
+            self.calm = match self.cfg.motion {
+                Motion::Auto => self.windows_calm,
+                motion => motion == Motion::Off,
+            };
             let (mut light, mut n) = (0u32, 4u32);
             let _ = RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -264,7 +279,12 @@ impl Cx {
             self.text.reset();
             self.icons.clear();
         }
-        self.workers.backdrop(Glass { w: self.width(), h: self.height(), dark: self.dark });
+        self.workers.backdrop(Glass {
+            w: self.width(),
+            h: self.height(),
+            dark: self.dark,
+            tint: self.cfg.glass,
+        });
     }
 
     pub fn width(&self) -> i32 {

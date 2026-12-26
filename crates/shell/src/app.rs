@@ -9,10 +9,12 @@ use crate::{
     finder::{self, Finder},
     genie::{self, Genie},
     grid::{Grid, What},
+    live::{Countdown, Live},
     menu::{List, Menu},
     mission::Mission,
     panel::Panel,
     settings::Settings,
+    speed::{self, Speed},
     store, taskbar,
     update::{self, VERSION},
     wifi,
@@ -20,7 +22,7 @@ use crate::{
     win::{self, wide, Event, CLASS, WM_ASK_QUIT},
     worker::{Entry, News, Sound, Workers},
 };
-use flow_core::config::{Config, Corner, Look, ICON_MAX, ICON_MIN, WAVE};
+use flow_core::config::{Config, Corner, Look, Motion, ICON_MAX, ICON_MIN, WAVE};
 use std::{
     ffi::c_void,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
@@ -50,6 +52,7 @@ const FIT: usize = 5;
 const MOVE: usize = 6;
 const UPDATE: usize = 7;
 const QUIET: usize = 8;
+const SECOND: usize = 9;
 /// Between two looks for a new version, in milliseconds.
 const UPDATE_EVERY: u32 = 3 * 60 * 60 * 1000;
 const HOTKEY: i32 = 1;
@@ -65,6 +68,7 @@ const HELP: &str = "Windows Flow: a dock, menu bar and search for Windows
   windows-flow              start
   windows-flow --quit       end the running copy
   windows-flow --restore    show the Windows taskbar again, whatever happened
+  windows-flow --speed      show every movement once and write speed.txt
   windows-flow --version    print the version
 ";
 
@@ -80,6 +84,10 @@ pub fn main() {
             genie::give_back();
             taskbar::restore();
             return taskbar::show();
+        }
+        ["--speed"] => {
+            ask_quit();
+            std::thread::sleep(Duration::from_secs(2));
         }
         ["--version"] => return say(&format!("Windows Flow {VERSION}\n")),
         _ => return say(HELP),
@@ -101,7 +109,7 @@ pub fn main() {
     // In case an earlier copy and its guard were both killed.
     taskbar::restore();
     genie::give_back();
-    if let Err(e) = run() {
+    if let Err(e) = run(args.first().is_some_and(|a| a == "--speed")) {
         store::write("crash.txt", &format!("Could not start: {e}\n"));
     }
     genie::give_back();
@@ -212,6 +220,8 @@ struct App {
     genie: Genie,
     mission: Mission,
     grid: Grid,
+    live: Live,
+    speed: Option<Speed>,
     /// What the Force Quit menu lists.
     force: Vec<(String, HWND)>,
     recent: Vec<Entry>,
@@ -233,7 +243,7 @@ struct App {
     quit: bool,
 }
 
-fn run() -> Result<()> {
+fn run(speed: bool) -> Result<()> {
     full_speed();
     win::register()?;
     let mut dock = Dock::new()?;
@@ -266,6 +276,8 @@ fn run() -> Result<()> {
         genie: Genie::default(),
         mission: Mission::new(),
         grid: Grid::new()?,
+        live: Live::new()?,
+        speed: speed.then(Speed::new),
         force: Vec::new(),
         recent: Vec::new(),
         wants_recent: false,
@@ -279,8 +291,11 @@ fn run() -> Result<()> {
         quit: false,
     };
     app.bar.login = login(None);
-    app.arrange();
+    // First who is there: a maximised window has the whole screen, and must not be pushed
+    // down for the bar and up again.
     app.refresh();
+    app.arrange();
+    app.cx.workers.sound(Sound::Live(app.cx.cfg.live));
     app.tick();
     if update::possible() {
         // Not in the rush of starting up.
@@ -333,9 +348,11 @@ impl App {
                 news = true;
                 self.handle(e);
             }
+            self.speed_test();
             if self.quit {
                 break;
             }
+            moving |= self.speed.is_some();
             // Woken for nothing of ours, as by the pointer over other windows.
             if !news && !moving && !self.dock.dirty && !self.bar.dirty {
                 unsafe {
@@ -371,32 +388,55 @@ impl App {
                     self.bar.surf.show(self.bar.visible());
                 }
             }
-            if self.finder.surf.visible && (f || self.finder.dirty) {
+            if self.finder.surf.visible && self.finder.dirty {
                 self.finder.paint(&mut self.cx);
+            } else if self.finder.surf.visible && f {
+                self.finder.fade(&self.cx);
             }
             let m = self.menu.step(dt, &self.cx);
-            if self.menu.sheet.surf.visible && (m || self.menu.sheet.dirty) {
+            if self.menu.sheet.surf.visible && self.menu.sheet.dirty {
                 self.menu.paint(&mut self.cx);
+            } else if self.menu.sheet.surf.visible && m {
+                self.menu.sheet.fade(&self.cx);
             }
             let p = self.panel.step(dt, &self.cx);
-            if self.panel.sheet.surf.visible && (p || self.panel.sheet.dirty) {
+            if self.panel.sheet.surf.visible && self.panel.sheet.dirty {
                 self.panel.paint(&mut self.cx);
+            } else if self.panel.sheet.surf.visible && p {
+                self.panel.sheet.fade(&self.cx);
             }
             let k = self.calendar.sheet.step(dt, &self.cx);
-            if self.calendar.sheet.surf.visible && (k || self.calendar.sheet.dirty) {
+            if self.calendar.sheet.surf.visible && self.calendar.sheet.dirty {
                 self.calendar.paint(&mut self.cx);
+            } else if self.calendar.sheet.surf.visible && k {
+                self.calendar.sheet.fade(&self.cx);
             }
             let t = self.settings.step(dt, &self.cx);
-            if self.settings.sheet.surf.visible && (t || self.settings.sheet.dirty) {
+            if self.settings.sheet.surf.visible && self.settings.sheet.dirty {
                 self.settings.paint(&mut self.cx);
+            } else if self.settings.sheet.surf.visible && t {
+                self.settings.sheet.fade(&self.cx);
             }
             let n = self.mission.step(dt, &mut self.cx);
             let q = self.grid.sheet.step(dt, &self.cx);
-            if self.grid.sheet.surf.visible && (q || self.grid.sheet.dirty) {
+            if self.grid.sheet.surf.visible && self.grid.sheet.dirty {
                 self.grid.paint(&mut self.cx);
+            } else if self.grid.sheet.surf.visible && q {
+                self.grid.sheet.fade(&self.cx);
             }
-            let g = self.genie.step(dt, late);
-            moving = d || b || f || m || p || k || g || t || n || q;
+            let v = self.live.sheet.step(dt, &self.cx);
+            if self.live.sheet.surf.visible && self.live.sheet.dirty {
+                self.live.paint(&mut self.cx);
+            } else if self.live.sheet.surf.visible && v {
+                self.live.sheet.fade(&self.cx);
+            }
+            let g = self.genie.step(dt, passed, late);
+            moving = d || b || f || m || p || k || g || t || n || q || v;
+            if let Some(s) = &mut self.speed {
+                let period = period.unwrap_or(1.0 / 60.0) * 1000.0;
+                s.frame(passed * 1000.0, now.elapsed().as_secs_f32() * 1000.0, period);
+                moving = true;
+            }
             if moving {
                 // Wait until the screen has taken this frame.
                 let t = Instant::now();
@@ -417,6 +457,70 @@ impl App {
         self.bar.edge.release();
     }
 
+    /// The next step of `--speed`.
+    fn speed_test(&mut self) {
+        let Some(s) = &mut self.speed else { return };
+        let next = s.next();
+        let ours = [self.dock.surf.hwnd, self.bar.surf.hwnd];
+        let form = self.settings.sheet.surf.hwnd;
+        let (x, y) = self.dock.spot(&self.cx, true);
+        let icon = RECT { left: x - 24, top: y + 20, right: x + 24, bottom: y + 68 };
+        match next {
+            speed::Do::Nothing => {}
+            speed::Do::Dock(at) => {
+                self.dock.call();
+                let w = self.dock.surf.w as f32;
+                self.dock.moved((w * (0.2 + 0.6 * at)) as i32);
+            }
+            speed::Do::LeaveDock => self.dock.left(),
+            speed::Do::Panel(true) => self.act(Act::Controls),
+            speed::Do::Panel(false) | speed::Do::Mission(false) => self.close_sheets(),
+            speed::Do::Settings(true) => self.act(Act::Settings),
+            speed::Do::Settings(false) => self.settings.sheet.close(),
+            speed::Do::In(rows) => {
+                self.genie.try_rows(rows);
+                self.genie.saw(form);
+                self.genie.close(form, icon, &ours);
+                self.settings.sheet.surf.show(false);
+            }
+            speed::Do::Back => {
+                self.settings.sheet.surf.show(true);
+                self.genie.came_back(form, Some(icon), &ours);
+            }
+            speed::Do::Mission(true) => self.act(Act::MissionControl),
+            speed::Do::End => {
+                let hz = refresh_period().map_or(0.0, |p| 1.0 / p);
+                let about = format!(
+                    "Windows Flow {VERSION}, {hz:.1} Hz, {}x{} at {}%, animations {}\n{}",
+                    self.cx.width(),
+                    self.cx.height(),
+                    self.cx.scale * 100.0,
+                    if self.cx.calm { "off" } else { "on" },
+                    store::read("genie.txt").unwrap_or_default()
+                );
+                store::write("speed.txt", &self.speed.take().map_or_else(String::new, |s| s.report(&about)));
+                self.quit = true;
+            }
+        }
+    }
+
+    /// Tell the bar what is going on.
+    fn show_live(&mut self) {
+        self.bar.live = self.live.now(&self.cx);
+        let t = self.live.timer;
+        self.bar.timer = t.map(|t| (flow_core::timer::show(t.left()), t.over()));
+        self.bar.dirty = true;
+        self.live.sheet.dirty = self.live.sheet.open;
+        let dock = Some(self.dock.surf.hwnd);
+        unsafe {
+            if t.is_some_and(|t| t.runs()) {
+                SetTimer(dock, SECOND, 250, None);
+            } else {
+                let _ = KillTimer(dock, SECOND);
+            }
+        }
+    }
+
     fn handle(&mut self, e: Event) {
         let (dock, bar, find) = (self.dock.surf.hwnd, self.bar.surf.hwnd, self.finder.surf.hwnd);
         let (menu, panel) = (self.menu.sheet.surf.hwnd, self.panel.sheet.surf.hwnd);
@@ -429,12 +533,14 @@ impl App {
                     || self.panel.sheet.open
                     || self.calendar.sheet.open
                     || self.grid.sheet.open
+                    || self.live.sheet.open
                     || self.mission.is_open())
             {
                 return self.close_sheets();
             }
         }
         let form = self.settings.sheet.surf.hwnd;
+        let card = self.live.sheet.surf.hwnd;
         let (grid, stage) = (self.grid.sheet.surf.hwnd, self.mission.window());
         match e {
             Event::Close(h) if h == form => self.settings.sheet.close(),
@@ -466,6 +572,60 @@ impl App {
                 }
             }
             Event::Char(c) if self.grid.sheet.open => self.grid.char(c),
+            Event::Countdown(seconds) => {
+                self.live.timer = Some(Countdown::new(seconds));
+                self.show_live();
+            }
+            Event::Timer(SECOND) => {
+                // Looked at four times a second, painted when it says something new.
+                let now = self.live.timer.map(|t| (flow_core::timer::show(t.left()), t.over()));
+                if now != self.bar.timer {
+                    let rings = now.as_ref().is_some_and(|n| n.1);
+                    self.show_live();
+                    if rings {
+                        ring();
+                    }
+                }
+            }
+            Event::Move(h, x, y) if h == card => self.live.moved(&self.cx, x, y),
+            Event::Leave(h) if h == card => self.live.left(),
+            Event::Click(h, x, y) if h == card => {
+                self.live.click(&self.cx, x, y);
+                self.show_live();
+                if !self.live.sheet.open {
+                    self.release_dock();
+                }
+            }
+            Event::Blur(h) if h == card && self.live.sheet.open => {
+                self.live.sheet.blurred();
+                if !self.live.sheet.open {
+                    self.release_dock();
+                    self.show_live();
+                }
+            }
+            Event::Key(k) if self.live.sheet.open => {
+                self.live.key(k);
+                if !self.live.sheet.open {
+                    self.release_dock();
+                    self.show_live();
+                    self.give_back();
+                }
+            }
+            Event::Click(h, x, _) if h == bar && self.bar.live_at(x).is_some() => {
+                if let Some((what, x)) = self.bar.live_at(x) {
+                    self.bar.open = Some(Part::Live(what));
+                    let y = self.bar.below(&self.cx);
+                    self.live.open(&mut self.cx, what, x, y);
+                    self.show_live();
+                }
+            }
+            // As on macOS, a right click hides it for as long as it goes on.
+            Event::Menu(h, x, _) if h == bar && self.bar.live_at(x).is_some() => {
+                if let Some((what, _)) = self.bar.live_at(x) {
+                    self.live.hide(what);
+                    self.show_live();
+                }
+            }
             Event::Corner(at) => {
                 let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
                 if let Some(at) = at.filter(|_| !pressed && !self.fullscreen) {
@@ -647,6 +807,7 @@ impl App {
                 MOVE_PENDING.store(false, Ordering::Relaxed);
                 let h = HWND(MOVED.load(Ordering::Relaxed));
                 self.genie.look_again();
+                apps::mend(h);
                 if self.is_maximised(h) != self.maximised.contains(&h) {
                     self.refresh();
                 }
@@ -675,6 +836,17 @@ impl App {
                     let _ = KillTimer(Some(dock), FIT);
                 }
                 self.fit_maximised();
+            }
+            // Our own wish, so the picture can be there before the window goes. When others
+            // minimise a window we hear of it a moment too late, and it is gone for one frame.
+            Event::Shrink(h) => {
+                if self.flows() {
+                    if let Some(icon) = self.dock.icon_of(&self.cx, h) {
+                        self.genie.saw(h);
+                        self.genie.close(h, icon, &[dock, bar]);
+                    }
+                }
+                apps::minimize(h);
             }
             Event::Minimised(h) => {
                 if self.flows() {
@@ -778,6 +950,8 @@ impl App {
         self.panel.close(&self.cx);
         self.calendar.sheet.close();
         self.grid.sheet.close();
+        self.live.sheet.close();
+        self.show_live();
         self.mission.close(None);
         self.release_dock();
         self.give_back();
@@ -791,6 +965,7 @@ impl App {
             self.panel.sheet.surf.hwnd,
             self.calendar.sheet.surf.hwnd,
             self.settings.sheet.surf.hwnd,
+            self.live.sheet.surf.hwnd,
         ];
         if let Some(h) = self.behind.filter(|_| ours.contains(&front)) {
             unsafe {
@@ -835,6 +1010,10 @@ impl App {
                     }
                 }
                 News::Maximised => self.refresh(),
+                News::Playing(media) => {
+                    self.live.heard(media);
+                    self.show_live();
+                }
                 News::Detail(media, display) => self.panel.detail(&self.cx, media, display),
                 News::Glass(g) => {
                     self.cx.glass = g;
@@ -846,6 +1025,7 @@ impl App {
                         &mut self.panel.sheet,
                         &mut self.calendar.sheet,
                         &mut self.settings.sheet,
+                        &mut self.live.sheet,
                     ] {
                         if s.open {
                             s.reglass(&self.cx);
@@ -894,8 +1074,14 @@ impl App {
 
     fn look(&mut self) {
         self.cx.look();
+        if self.cx.cfg.genie && !self.cx.calm {
+            genie::take_over();
+        } else {
+            genie::give_back();
+        }
         self.arrange();
         self.watch_mouse();
+        self.settings.refresh(self.bar.login);
     }
 
     /// Look again at which programs are open and which is in front.
@@ -927,6 +1113,7 @@ impl App {
             .collect();
         for h in running.iter().flat_map(|r| r.windows.iter()) {
             self.genie.saw(*h);
+            apps::mend(*h);
         }
         self.genie.keep(|h| running.iter().any(|r| r.windows.contains(&h)));
         self.set_immersive(self.cx.cfg.full_screen && !self.maximised.is_empty());
@@ -1061,6 +1248,7 @@ impl App {
                     let _ = ShowWindowAsync(h, SW_SHOWMAXIMIZED);
                 }
             }
+            apps::mend(h);
         }
     }
 
@@ -1165,6 +1353,19 @@ impl App {
                 self.settings.refresh(self.bar.login);
                 return win::push(Event::Look);
             }
+            Act::MotionAuto | Act::MotionOn | Act::MotionOff => {
+                c.motion = match a {
+                    Act::MotionAuto => Motion::Auto,
+                    Act::MotionOn => Motion::On,
+                    _ => Motion::Off,
+                };
+                win::push(Event::Look);
+            }
+            Act::LiveActivities => {
+                c.live = !c.live;
+                self.cx.workers.sound(Sound::Live(self.cx.cfg.live));
+                self.show_live();
+            }
             Act::BatteryPercent => c.battery_percent = !c.battery_percent,
             Act::Corner0 | Act::Corner1 | Act::Corner2 | Act::Corner3 => {
                 let i = a as usize - Act::Corner0 as usize;
@@ -1236,6 +1437,8 @@ impl App {
                     taskbar::restore();
                 }
                 genie::take_over();
+                self.cx.workers.sound(Sound::Live(self.cx.cfg.live));
+                win::push(Event::Look);
                 self.refresh();
             }
             Act::SystemSettings => return apps::open("ms-settings:"),
@@ -1247,7 +1450,7 @@ impl App {
                 return all.filter(|h| !mine.contains(h)).for_each(apps::minimize);
             }
             Act::QuitApp => return self.bar.windows.iter().for_each(|h| apps::close(*h)),
-            Act::Minimize => return self.behind.into_iter().for_each(apps::minimize),
+            Act::Minimize => return self.behind.into_iter().for_each(|h| win::push(Event::Shrink(h))),
             Act::Zoom => return self.behind.into_iter().for_each(apps::zoom),
             Act::LeftHalf | Act::RightHalf => {
                 return self.behind.into_iter().for_each(|h| apps::half(h, a == Act::RightHalf));
@@ -1319,6 +1522,18 @@ fn about() {
         "Windows Flow {VERSION}\n\nA dock, menu bar and search for Windows.\nFree and open source under the GPL, version 3.\n\
          Text is set in Inter, under the SIL Open Font License."
     ));
+}
+
+/// A timer is over.
+fn ring() {
+    std::thread::spawn(|| {
+        for _ in 0..3 {
+            unsafe {
+                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONEXCLAMATION);
+            }
+            std::thread::sleep(Duration::from_millis(900));
+        }
+    });
 }
 
 fn tell(text: String) {

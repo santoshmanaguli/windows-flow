@@ -57,6 +57,8 @@ pub enum Event {
     Close(HWND),
     /// This window was maximised, or no longer is.
     Zoomed(HWND),
+    /// Minimise this window.
+    Shrink(HWND),
     /// This window was minimised.
     Minimised(HWND),
     /// This window is back from being minimised.
@@ -66,6 +68,8 @@ pub enum Event {
     Hotkey(i32),
     /// Do this, chosen where only the dock knows of it.
     Act(crate::cx::Act),
+    /// Start a timer of so many seconds.
+    Countdown(u32),
     /// Show all windows of the program that this one belongs to.
     Expose(HWND),
     Timer(usize),
@@ -310,7 +314,24 @@ pub struct Surface {
 impl Surface {
     /// `focusable` windows take the keyboard when shown; others never do.
     pub fn new(title: PCWSTR, focusable: bool) -> Result<Self> {
-        let mut style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        Self::with(title, focusable, Default::default())
+    }
+
+    /// A window without a picture of its own, for a stage. An ordinary one as big as the
+    /// screen would first send eight megabytes of nothing to the graphics card, which a
+    /// small laptop needs several frames for.
+    pub fn bare(title: PCWSTR, focusable: bool, area: RECT) -> Result<Self> {
+        let s = Self::with(title, focusable, WS_EX_NOREDIRECTIONBITMAP)?;
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        unsafe {
+            let _ = SetLayeredWindowAttributes(s.hwnd, COLORREF(0), 255, LWA_ALPHA);
+            let _ = SetWindowPos(s.hwnd, None, area.left, area.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        Ok(s)
+    }
+
+    fn with(title: PCWSTR, focusable: bool, more: WINDOW_EX_STYLE) -> Result<Self> {
+        let mut style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | more;
         if !focusable {
             style |= WS_EX_NOACTIVATE;
         }
@@ -395,15 +416,6 @@ impl Surface {
         }
     }
 
-    /// One colour all over, without a bitmap. For stages that are covered with pictures.
-    pub fn solid(&mut self, area: RECT) {
-        let (w, h) = (area.right - area.left, area.bottom - area.top);
-        unsafe {
-            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);
-            let _ = SetWindowPos(self.hwnd, None, area.left, area.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-    }
-
     pub fn canvas(&mut self) -> Canvas<'_> {
         if self.bits.is_null() {
             return Canvas::new(&mut [], 0, 0);
@@ -433,6 +445,30 @@ impl Surface {
                 Some(&SIZE { cx: self.w, cy: self.h }),
                 Some(self.dc),
                 Some(&POINT::default()),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+        }
+    }
+
+    /// The same picture as before, in another place or strength. Costs next to nothing.
+    pub fn fade(&self, x: i32, y: i32, opacity: f32) {
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: (opacity.clamp(0.0, 1.0) * 255.0) as u8,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            let at = POINT { x, y };
+            let _ = UpdateLayeredWindow(
+                self.hwnd,
+                None,
+                Some(&at),
+                None,
+                None,
+                None,
                 COLORREF(0),
                 Some(&blend),
                 ULW_ALPHA,

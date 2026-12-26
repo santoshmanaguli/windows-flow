@@ -16,7 +16,10 @@ use crate::{
     store, taskbar,
 };
 use flow_core::genie::{between, next_count, opacity, rows, Area, FIRST};
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Instant,
+};
 use windows::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
 /// Seconds to go in, to come out, and to change size.
@@ -62,6 +65,9 @@ struct Frames {
     late: u32,
     /// Milliseconds spent on all of them.
     work: f32,
+    /// Milliseconds before the first one, and the longest time between two.
+    start: f32,
+    longest: f32,
 }
 
 #[derive(Default)]
@@ -70,6 +76,8 @@ pub struct Genie {
     /// Where windows were last seen, with and without their invisible borders. A minimised
     /// window no longer knows.
     places: HashMap<isize, Place>,
+    /// How the last ones went, one line each.
+    diary: VecDeque<String>,
     /// Rows for the next animation. None until the first one.
     count: Option<usize>,
 }
@@ -81,6 +89,11 @@ struct Place {
 }
 
 impl Genie {
+    /// Use so many rows for the next animation.
+    pub fn try_rows(&mut self, count: usize) {
+        self.count = Some(count);
+    }
+
     /// Remember where this window is.
     pub fn saw(&mut self, h: HWND) {
         unsafe {
@@ -104,6 +117,10 @@ impl Genie {
 
     /// The window was just minimised. `icon` is where it lives in the dock.
     pub fn close(&mut self, h: HWND, icon: RECT, ours: &[HWND]) {
+        // On its way already, when we were the ones who minimised it.
+        if self.runs.iter().any(|r| r.window == h && r.way == Way::In) {
+            return;
+        }
         self.runs.retain(|r| r.window != h);
         self.start(h, Some(icon), ours, Way::In);
     }
@@ -167,18 +184,47 @@ impl Genie {
     }
 
     /// Move everything forward. Returns true while there is movement.
-    pub fn step(&mut self, dt: f32, late: bool) -> bool {
+    pub fn step(&mut self, dt: f32, passed: f32, late: bool) -> bool {
         let alone = self.runs.len() == 1;
         let mut went = None;
+        let mut ended = false;
         // On a slow computer rather a little longer than in leaps.
         let dt = dt.min(1.0 / 28.0);
         self.runs.retain_mut(|r| {
+            if r.frames.all > 0 && r.waiting.is_none() {
+                r.frames.longest = r.frames.longest.max(passed * 1000.0);
+            }
             let more = r.step(dt, late);
+            if !more {
+                ended = true;
+                let f = r.frames;
+                let way = match r.way {
+                    Way::In => "into the dock",
+                    Way::Out => "out of the dock",
+                    Way::Back => "back",
+                    Way::Zoom => "to a new size",
+                };
+                self.diary.push_back(format!(
+                    "{way:<16} {:>3} rows, {:>3} frames, {:>3} late, {:>5.2} ms each, {:>5.1} ms to start, longest {:.0} ms\n",
+                    r.pictures.len(),
+                    f.all,
+                    f.late,
+                    f.work / f.all.max(1) as f32,
+                    f.start,
+                    f.longest
+                ));
+                if self.diary.len() > 40 {
+                    self.diary.pop_front();
+                }
+            }
             if !more && alone && r.frames.all > 8 && r.way != Way::Zoom {
                 went = Some((r.pictures.len(), r.frames));
             }
             more
         });
+        if ended {
+            store::write("animations.txt", &self.diary.iter().map(String::as_str).collect::<String>());
+        }
         if let Some((count, f)) = went {
             let n = f.all as f32;
             let next = next_count(count, f.work / n, f.late as f32 / n);
@@ -216,14 +262,28 @@ fn free_area(mut s: RECT) -> RECT {
 
 impl Run {
     fn new(h: HWND, place: RECT, other: RECT, way: Way, count: usize) -> Option<Self> {
+        let begin = Instant::now();
+        // As small as it can be. On a little laptop that is what makes it smooth.
+        let both = RECT {
+            left: place.left.min(other.left),
+            top: place.top.min(other.top),
+            right: place.right.max(other.right),
+            bottom: place.bottom.max(other.bottom),
+        };
         let stage = match way {
-            Way::In | Way::Out => Stage::clear(RECT {
-                left: place.left.min(other.left),
-                top: place.top.min(other.top),
-                right: place.right.max(other.right),
-                bottom: place.bottom.max(other.bottom),
-            }),
-            Way::Back | Way::Zoom => Stage::desktop(free_area(screen_of(&place)), h),
+            Way::In | Way::Out => Stage::clear(both),
+            Way::Back | Way::Zoom => {
+                let free = free_area(screen_of(&place));
+                Stage::desktop(
+                    RECT {
+                        left: both.left.max(free.left),
+                        top: both.top.max(free.top),
+                        right: both.right.min(free.right),
+                        bottom: both.bottom.min(free.bottom),
+                    },
+                    h,
+                )
+            }
         }?;
         let first = Picture::new(stage.surf.hwnd, h)?;
         let source = first.size();
@@ -233,9 +293,11 @@ impl Run {
             return None;
         }
         let mut pictures = vec![first];
-        let begin = Instant::now();
         // A slow computer gets fewer rows rather than a late start.
-        while pictures.len() < count && begin.elapsed().as_millis() < 8 {
+        let first = Instant::now();
+        while pictures.len() < count
+            && (pictures.len() < count.min(flow_core::genie::ENOUGH) || first.elapsed().as_millis() < 8)
+        {
             pictures.push(Picture::new(stage.surf.hwnd, h)?);
         }
         let area = |r: RECT| {
@@ -245,7 +307,7 @@ impl Run {
         let (from, to) =
             if way == Way::Zoom { (area(other), area(place)) } else { (area(place), area(other)) };
         let t = if matches!(way, Way::In | Way::Zoom) { 0.0 } else { 1.0 };
-        let frames = Frames::default();
+        let frames = Frames { start: begin.elapsed().as_secs_f32() * 1000.0, ..Default::default() };
         Some(Self { window: h, stage, pictures, source, from, to, t, way, waiting: None, frames })
     }
 
@@ -276,7 +338,8 @@ impl Run {
         let begin = Instant::now();
         self.draw();
         self.frames.all += 1;
-        self.frames.late += late as u32;
+        // The first pictures are late on many computers, however few rows there are.
+        self.frames.late += (late && self.frames.all > 3) as u32;
         self.frames.work += begin.elapsed().as_secs_f32() * 1000.0;
         if self.way == Way::Out && self.t <= 0.0 {
             apps::focus(self.window);
@@ -329,7 +392,7 @@ fn known_count() -> usize {
     let known = store::read(COUNT).and_then(|s| s.lines().next()?.trim().parse().ok());
     match known {
         // Too slow last time, but perhaps only because of something else. Try the smallest again.
-        Some(..=1) => 16,
+        Some(..=1) => flow_core::genie::ENOUGH,
         Some(n) => n.min(flow_core::genie::MOST),
         None => FIRST,
     }

@@ -6,9 +6,10 @@ use crate::{
     glyph,
     sheet::Sheet,
     update::{self, VERSION},
+    win::{self, Event},
 };
 use flow_core::{
-    config::{Look, ICON_MAX, ICON_MIN, WAVE},
+    config::{Look, Motion, ICON_MAX, ICON_MIN, WAVE},
     motion::Spring,
 };
 use flow_paint::{Canvas, Color, Rect};
@@ -18,7 +19,7 @@ use windows::{
 };
 
 const WIDTH: f32 = 640.0;
-const HEIGHT: f32 = 300.0;
+const HEIGHT: f32 = 354.0;
 const SIDE: f32 = 168.0;
 const PAD: f32 = 20.0;
 const ROW: f32 = 54.0;
@@ -30,6 +31,7 @@ const WAVE_MAX: f32 = 2.2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Tab {
+    Looks,
     Dock,
     Bar,
     Windows,
@@ -37,7 +39,8 @@ enum Tab {
     General,
 }
 
-const TABS: [(Tab, &str); 5] = [
+const TABS: [(Tab, &str); 6] = [
+    (Tab::Looks, "Appearance"),
     (Tab::Dock, "Dock"),
     (Tab::Bar, "Menu Bar"),
     (Tab::Windows, "Windows"),
@@ -47,6 +50,7 @@ const TABS: [(Tab, &str); 5] = [
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Slide {
+    Glass,
     Size,
     Wave,
 }
@@ -93,7 +97,7 @@ impl Settings {
         sheet.surf.as_program();
         Ok(Self {
             sheet,
-            tab: Tab::Dock,
+            tab: Tab::Looks,
             hot: None,
             held: None,
             knobs: std::array::from_fn(|_| Spring::new(0.0, 0.2, 1.0)),
@@ -130,6 +134,35 @@ impl Settings {
         let switch =
             |label, note: &str, act, on| Row { label, note: note.into(), control: Control::Switch(act, on) };
         match self.tab {
+            Tab::Looks => vec![
+                Row {
+                    label: "Appearance",
+                    note: "Automatic: as Windows is".into(),
+                    control: Control::Buttons(vec![
+                        (Act::LookAuto, "Automatic", c.look == Look::Auto),
+                        (Act::LookLight, "Light", c.look == Look::Light),
+                        (Act::LookDark, "Dark", c.look == Look::Dark),
+                    ]),
+                },
+                Row {
+                    label: "Liquid Glass",
+                    note: "Clear to tinted".into(),
+                    control: Control::Slider(Slide::Glass, c.glass, format!("{:.0}%", c.glass * 100.0)),
+                },
+                Row {
+                    label: "Animations",
+                    note: match (c.motion, cx.windows_calm) {
+                        (Motion::Auto, true) => "Off, because they are off in Windows".into(),
+                        (Motion::Auto, false) => "Automatic: as Windows is".into(),
+                        _ => String::new(),
+                    },
+                    control: Control::Buttons(vec![
+                        (Act::MotionAuto, "Automatic", c.motion == Motion::Auto),
+                        (Act::MotionOn, "On", c.motion == Motion::On),
+                        (Act::MotionOff, "Off", c.motion == Motion::Off),
+                    ]),
+                },
+            ],
             Tab::Dock => {
                 let size = (c.icon_size - ICON_MIN) / (ICON_MAX - ICON_MIN);
                 let wave = (c.magnify - 1.0) / (WAVE_MAX - 1.0);
@@ -174,6 +207,12 @@ impl Settings {
                         c.menu_bar,
                     ),
                     switch("24-hour clock", "", Act::Clock24, c.clock_24h),
+                    switch(
+                        "Live activities",
+                        "What is playing, beside the symbols",
+                        Act::LiveActivities,
+                        c.live,
+                    ),
                     switch("Battery percentage", "", Act::BatteryPercent, c.battery_percent),
                     Row { label: "Corner picture", note: String::new(), control: Control::Buttons(pictures) },
                 ]
@@ -191,15 +230,6 @@ impl Settings {
                     Act::HideTaskbar,
                     c.hide_taskbar,
                 ),
-                Row {
-                    label: "Appearance",
-                    note: "Automatic: as Windows is".into(),
-                    control: Control::Buttons(vec![
-                        (Act::LookAuto, "Automatic", c.look == Look::Auto),
-                        (Act::LookLight, "Light", c.look == Look::Light),
-                        (Act::LookDark, "Dark", c.look == Look::Dark),
-                    ]),
-                },
                 Row {
                     label: "Everything else",
                     note: "Display, sound, network, accounts".into(),
@@ -325,7 +355,10 @@ impl Settings {
                         k.target = on
                     }
                 }
-                busy |= k.step(dt);
+                if k.step(dt) {
+                    busy = true;
+                    self.sheet.dirty = true;
+                }
             }
         }
         busy
@@ -375,8 +408,16 @@ impl Settings {
         let t = r.grow(-11.0 * cx.scale);
         let v = ((x as f32 - t.x) / t.w).clamp(0.0, 1.0);
         let c = &mut cx.cfg;
-        let before = (c.icon_size, c.magnify);
+        let before = (c.icon_size, c.magnify, c.glass);
         match s {
+            Slide::Glass => {
+                c.glass = (v * 20.0).round() / 20.0;
+                if c.glass != before.2 {
+                    win::push(Event::Look);
+                }
+                self.sheet.dirty = true;
+                return false;
+            }
             Slide::Size => c.icon_size = (ICON_MIN + v * (ICON_MAX - ICON_MIN)).round(),
             Slide::Wave => {
                 let wave = ((1.0 + v * (WAVE_MAX - 1.0)) * 10.0).round() / 10.0;
@@ -384,7 +425,7 @@ impl Settings {
             }
         }
         self.sheet.dirty = true;
-        before != (c.icon_size, c.magnify)
+        before != (c.icon_size, c.magnify, c.glass)
     }
 
     /// What was let go of or clicked.
@@ -500,6 +541,7 @@ impl Settings {
                         let tone = if on { Color::WHITE } else { ink };
                         let at = (r.x + 19.0 * f, o.1);
                         match t {
+                            Tab::Looks => glyph::contrast(c, at, f * 0.95, tone),
                             Tab::Dock => glyph::dock(c, at, f * 0.85, tone),
                             Tab::Bar => {
                                 let r = Rect::new(at.0 - 7.5 * f, at.1 - 6.0 * f, 15.0 * f, 12.0 * f);

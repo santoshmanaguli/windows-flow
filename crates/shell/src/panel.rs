@@ -304,7 +304,10 @@ impl Panel {
                 s.snap(s.target);
                 self.sheet.dirty = true;
             }
-            busy |= s.step(dt);
+            if s.step(dt) {
+                busy = true;
+                self.sheet.dirty = true;
+            }
         }
         busy && self.sheet.surf.visible
     }

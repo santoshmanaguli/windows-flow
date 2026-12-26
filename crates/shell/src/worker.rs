@@ -99,6 +99,7 @@ pub enum News {
     Icon(String, Option<Image>),
     Glass(Box<Glasses>),
     Detail(Media, Option<u8>),
+    Playing(Media),
     Apps(Vec<Entry>),
     Files(Vec<Entry>),
     Status(Status),
@@ -114,6 +115,8 @@ pub enum Sound {
     Player(i32),
     /// Start or stop looking at what plays and how bright the screen is.
     Detail(bool),
+    /// Whether to tell all the time what plays.
+    Live(bool),
 }
 
 /// Look of the glass for one screen.
@@ -122,6 +125,8 @@ pub struct Glass {
     pub w: i32,
     pub h: i32,
     pub dark: bool,
+    /// 0 is clear, 1 is tinted.
+    pub tint: f32,
 }
 
 pub struct Workers {
@@ -432,6 +437,18 @@ pub fn glasses(g: Glass) -> Glasses {
     Backdrop::soften(&mut px, w, h);
     let make = |look: &dyn Fn(Color) -> Color| Backdrop::new(w, h, &px, (g.w, g.h), look);
     let night = Color::rgb(0x1c1d22);
+    // 0.5 is how macOS comes.
+    let tint = |clear: f32, usual: f32, tinted: f32| {
+        let t = g.tint.clamp(0.0, 1.0) * 2.0;
+        if t < 1.0 {
+            clear + (usual - clear) * t
+        } else {
+            usual + (tinted - usual) * (t - 1.0)
+        }
+    };
+    let dim = if g.dark { tint(0.16, 0.3, 0.66) } else { tint(0.04, 0.12, 0.5) };
+    let (thick, most) = (tint(0.36, 0.58, 0.94), tint(96.0, 78.0, 60.0));
+    let (white, least) = (tint(0.5, 0.7, 0.96), tint(184.0, 200.0, 226.0));
     Glasses {
         clear: make(&|c| {
             let c = c.vivid(1.3);
@@ -441,13 +458,13 @@ pub fn glasses(g: Glass) -> Glasses {
                 c.mix(Color::WHITE, 0.2)
             }
         }),
-        dim: make(&|c| c.vivid(1.35).mix(Color::BLACK, if g.dark { 0.3 } else { 0.12 }).at_most(118.0)),
+        dim: make(&|c| c.vivid(1.35).mix(Color::BLACK, dim).at_most(118.0)),
         thick: make(&|c| {
             let c = c.vivid(1.5);
             if g.dark {
-                c.mix(night, 0.58).at_most(78.0)
+                c.mix(night, thick).at_most(most)
             } else {
-                c.mix(Color::WHITE, 0.7).at_least(200.0)
+                c.mix(Color::WHITE, white).at_least(least)
             }
         }),
         light_top: light > 158.0,
@@ -608,6 +625,7 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<Entry>, want: &dyn Fn(&Path) -> bo
 
 fn watch(rx: Receiver<Sound>, post: Post) {
     let (mut last, mut detail, mut told, mut big) = (None, false, None, None);
+    let (mut live, mut playing) = (false, Media::default());
     loop {
         // Windows tells of this by itself, but an event can be missed.
         let front = unsafe { GetForegroundWindow() };
@@ -620,8 +638,13 @@ fn watch(rx: Receiver<Sound>, post: Post) {
             last = Some(now);
             post.send(News::Status(now));
         }
+        let plays = if detail || live { media().unwrap_or_default() } else { Media::default() };
+        if plays != playing {
+            playing = plays.clone();
+            post.send(News::Playing(plays.clone()));
+        }
         if detail {
-            let now = (media().unwrap_or_default(), brightness());
+            let now = (plays, brightness());
             if told.as_ref() != Some(&now) {
                 told = Some(now.clone());
                 post.send(News::Detail(now.0, now.1));
@@ -635,10 +658,10 @@ fn watch(rx: Receiver<Sound>, post: Post) {
                 let last = all.iter().rposition(|s| matches!(s, Sound::Set(_) | Sound::Display(_)));
                 all.drain(..last.unwrap_or(0));
                 for s in all {
-                    if let Sound::Detail(on) = s {
-                        (detail, told) = (on, None);
-                    } else {
-                        let _ = apply(s);
+                    match s {
+                        Sound::Detail(on) => (detail, told) = (on, None),
+                        Sound::Live(on) => live = on,
+                        s => drop(apply(s)),
                     }
                 }
             }
@@ -649,7 +672,14 @@ fn watch(rx: Receiver<Sound>, post: Post) {
 }
 
 fn player() -> Result<Session> {
-    Manager::RequestAsync()?.join()?.GetCurrentSession()
+    // Asked every other second, so its manager is kept.
+    thread_local!(static MANAGER: std::cell::RefCell<Option<Manager>> = const { std::cell::RefCell::new(None) });
+    MANAGER.with_borrow_mut(|m| {
+        if m.is_none() {
+            *m = Some(Manager::RequestAsync()?.join()?);
+        }
+        m.as_ref().ok_or_else(windows::core::Error::empty)?.GetCurrentSession()
+    })
 }
 
 fn media() -> Result<Media> {
@@ -710,7 +740,7 @@ fn apply(s: Sound) -> Result<()> {
             };
             return done.join().map(drop);
         }
-        Sound::Detail(_) => return Ok(()),
+        Sound::Detail(_) | Sound::Live(_) => return Ok(()),
         _ => {}
     }
     unsafe {

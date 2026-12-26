@@ -32,8 +32,11 @@ Windows Flow is an independent project. It is not made, endorsed or sponsored by
   new password Windows' own window opens. Windows 11 lists networks only while Location is switched on.
 - **Control centre.** Separate pieces of glass for Wi-Fi, Bluetooth, casting, what is playing, focus, dock and taskbar,
   brightness, sound, dark mode, calculator, timer and screenshots.
+- **Live activities**, as macOS has them since 27.3. What is playing, and a timer, are small ovals in the menu bar. Click
+  one for more, right-click to hide it.
+- **Liquid Glass slider**, from clear to tinted, as in macOS 27.
 - **Search.** <kbd>Alt</kbd>+<kbd>Space</kbd> finds apps and files in Desktop, Documents and Downloads, works out sums
-  (`15% * 2400`), and passes the rest to your browser. Round buttons narrow it to apps or files, or open the clipboard.
+  (`15% * 2400`), starts timers (`timer 10 min`), and passes the rest to your browser. Round buttons narrow it to apps or files, or open the clipboard.
 
 ![Mission Control](docs/mission.png)
 ![All apps](docs/apps.png)
@@ -44,9 +47,9 @@ Windows Flow is an independent project. It is not made, endorsed or sponsored by
 
 Download `windows-flow.exe` from the releases, or build it, and run it. No installation, no administrator rights.
 
-It runs **beside** the Windows taskbar. While it runs, Windows' own minimise animation is off; it comes back when
-Windows Flow ends. To hide the taskbar, open the settings and turn on
-*Hide Windows taskbar*. A small guard process brings it back if Windows Flow ends for any reason. If you ever need to
+It takes the place of the Windows taskbar and of Windows' own minimise animation; both come back when Windows Flow ends.
+To keep the taskbar, for instance for the icons near its clock, switch off *Hide Windows taskbar* in the settings or in the
+control centre. A small guard process brings it back if Windows Flow ends for any reason. If you ever need to
 do that by hand:
 
 ```
@@ -54,6 +57,15 @@ windows-flow --restore
 ```
 
 To remove Windows Flow: switch *Open at login* off if you used it, quit, then delete the file and `%APPDATA%\Windows Flow`.
+
+## Not smooth, or no movement at all?
+
+Windows has a switch for animations (*Settings, Accessibility, Visual effects*), and Windows Flow follows it. To have
+movement here all the same, choose *Animations: On* under *Appearance* in the settings. The funnel of a minimised window
+gets as fine as the graphics of the computer allow, and finds that out by itself.
+
+`windows-flow --speed` shows every movement once and writes to `%APPDATA%\Windows Flow\speed.txt` how many pictures were
+missed. Please put that file into a report about speed. `animations.txt` beside it has the last 40 real animations.
 
 ## Updates
 

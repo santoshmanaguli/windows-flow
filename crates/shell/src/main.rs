@@ -21,6 +21,7 @@ mod glyph;
 #[cfg(windows)]
 mod grid;
 #[cfg(windows)]
+mod live;
 mod menu;
 #[cfg(windows)]
 mod mission;
@@ -31,6 +32,7 @@ mod settings;
 #[cfg(windows)]
 mod sheet;
 #[cfg(windows)]
+mod speed;
 mod stage;
 #[cfg(windows)]
 mod store;

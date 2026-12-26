@@ -27,19 +27,31 @@ fn ease(t: f32) -> f32 {
 /// kept us busy, `late` the share of frames that came too late. One row means the whole
 /// window shrinks in one piece, which every computer can do.
 pub fn next_count(now: usize, work: f32, late: f32) -> usize {
-    // A quarter of a frame is ours. Late frames may have other reasons, so they count less.
+    // A quarter of a frame is ours. The compositor needs more for them than we do, and says
+    // so by being late.
     let fits = now as f32 * (4.0 / work.max(0.1)).clamp(0.5, 1.4);
-    let next = if late > 0.6 { fits.min(now as f32 * 0.6) } else { fits } as usize;
-    // Fewer than this look like stairs.
-    if next < 12 {
+    let next = if late > 0.25 {
+        fits.min((now as f32 * 0.6).max(ENOUGH as f32))
+    } else if late > 0.08 {
+        fits.min(now as f32)
+    } else {
+        fits
+    } as usize;
+    // Fewer look like stairs, so then none at all; but only where even they cost too much.
+    if next >= ENOUGH {
+        next.min(MOST)
+    } else if work / now.max(1) as f32 * ENOUGH as f32 > 9.0 {
         1
     } else {
-        next.min(MOST)
+        ENOUGH
     }
 }
 
+/// With so many it is still a funnel. Late frames alone never lead below this: a laptop of
+/// 2020 with Intel graphics shows 18 rows at every refresh, and 28 at every other one.
+pub const ENOUGH: usize = 18;
 /// The count to begin with on a computer we do not know, and the highest.
-pub const FIRST: usize = 60;
+pub const FIRST: usize = 40;
 pub const MOST: usize = 140;
 
 /// The rows at time `t`: 0 is the window as it stands, 1 is all of it inside the icon.
@@ -146,8 +158,12 @@ mod tests {
         // `cost` is the time one row takes.
         let after = |cost: f32, late| (0..20).fold(FIRST, |n, _| next_count(n, cost * n as f32, late));
         assert_eq!(after(0.01, 0.0), MOST);
-        assert!((50..=60).contains(&after(0.07, 0.3)), "{}", after(0.07, 0.3));
+        assert!((50..=60).contains(&after(0.07, 0.0)), "{}", after(0.07, 0.0));
+        // The compositor is what is slow.
+        assert_eq!((after(0.01, 0.7), after(0.01, 0.1)), (ENOUGH, FIRST));
         assert_eq!(after(1.0, 0.0), 1);
+        // From one row there is a way back.
+        assert_eq!(next_count(1, 0.1, 0.5), ENOUGH);
         // One bad moment does not cost the effect.
         assert!(next_count(FIRST, 6.0, 1.0) > 12);
     }

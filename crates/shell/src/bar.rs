@@ -4,6 +4,7 @@ use crate::{
     calendar,
     cx::{Act, Cx, Material},
     glyph,
+    live::{beats, What, ORANGE},
     menu::{At, List},
     taskbar::Edge,
     update,
@@ -38,6 +39,7 @@ pub enum Part {
     Search,
     Controls,
     Clock,
+    Live(What),
 }
 
 impl Part {
@@ -72,6 +74,9 @@ pub struct Bar {
     over: bool,
     /// Seconds since there was a reason to stay.
     away: f32,
+    /// Live activities, from right to left, and what the timer says.
+    pub live: Vec<What>,
+    pub timer: Option<(String, bool)>,
     pub dirty: bool,
 }
 
@@ -97,6 +102,8 @@ impl Bar {
             shown: Spring::new(1.0, 0.26, 1.0),
             over: false,
             away: 0.0,
+            live: Vec::new(),
+            timer: None,
             dirty: true,
         })
     }
@@ -146,7 +153,9 @@ impl Bar {
             let _ = unsafe { GetCursorPos(&mut p) };
             p.y < self.pos.1 + self.surf.h && (self.pos.0..self.pos.0 + self.surf.w).contains(&p.x)
         };
-        let known = self.over || self.open.is_some();
+        // A timer that rings brings the bar out, and it stays.
+        let rings = self.timer.as_ref().is_some_and(|t| t.1);
+        let known = self.over || self.open.is_some() || rings;
         let stay = !self.immersive || known || near;
         self.away = if stay { 0.0 } else { self.away + dt };
         self.shown.target =
@@ -187,6 +196,7 @@ impl Bar {
         let app = cx.text.get(&self.app, size, true, 420.0 * f);
         let window = cx.text.get("Window", size, false, 200.0 * f);
 
+        let timer = self.timer.as_ref().map(|t| cx.text.get(&t.0, size, true, 120.0 * f));
         let level = self.status.battery.filter(|_| cx.cfg.battery_percent);
         let percent = level.map(|b| cx.text.get(&format!("{b}%"), size, false, 80.0 * f));
 
@@ -219,6 +229,14 @@ impl Bar {
                 parts.push((p, slot(x, width)));
             }
         }
+        for what in &self.live {
+            let width = match what {
+                What::Playing => 50.0 * f,
+                What::Timer => 38.0 * f + timer.as_ref().map_or(0.0, |m| m.w as f32),
+            };
+            x -= width + 6.0 * f;
+            parts.push((Part::Live(*what), slot(x, width)));
+        }
 
         let s = self.status;
         let glow = self.glow.value.clamp(0.0, 1.0);
@@ -240,6 +258,10 @@ impl Bar {
             } else {
                 0.0
             };
+            if let Part::Live(what) = p {
+                let rings = *what == What::Timer && self.timer.as_ref().is_some_and(|t| t.1);
+                c.rrect(*r, r.h / 2.0, if rings { ORANGE } else { ink.alpha(0.15) });
+            }
             c.rrect(*r, r.h / 2.0, ink.alpha(lit));
             let o = (r.x + r.w / 2.0, mid);
             match p {
@@ -259,6 +281,18 @@ impl Bar {
                     glyph::battery(&mut c, o, f, s.battery.unwrap_or(0), s.charging, ink)
                 }
                 Part::Net => glyph::net(&mut c, o, f, s.net, ink),
+                Part::Live(What::Playing) => {
+                    glyph::note(&mut c, (r.x + 14.0 * f, mid), f * 0.66, ink);
+                    beats(&mut c, (r.x + 32.0 * f, mid), f, true, ink);
+                }
+                Part::Live(What::Timer) => {
+                    let rings = self.timer.as_ref().is_some_and(|t| t.1);
+                    let tone = if rings { Color::rgb(0x1b1c20) } else { ink };
+                    glyph::timer(&mut c, (r.x + 14.0 * f, mid), f * 0.72, if rings { tone } else { ORANGE });
+                    if let Some(m) = &timer {
+                        c.mask(m, r.x + 26.0 * f, mid - m.h as f32 / 2.0, tone);
+                    }
+                }
                 Part::Search => glyph::lens(&mut c, o, f, ink),
                 Part::Controls => glyph::switches(&mut c, o, f, ink),
                 Part::Clock => c.mask(&clock, r.x + 9.0 * f, mid - clock.h as f32 / 2.0, ink),
@@ -287,6 +321,13 @@ impl Bar {
             }
             self.glow.target = if now.is_some() { 1.0 } else { 0.0 };
         }
+    }
+
+    /// The live activity at `x`, and its middle on the screen.
+    pub fn live_at(&self, x: i32) -> Option<(What, i32)> {
+        let Some(Part::Live(what)) = self.at(x) else { return None };
+        let (_, r) = self.parts.iter().find(|p| p.0 == Part::Live(what))?;
+        Some((what, self.pos.0 + (r.x + r.w / 2.0) as i32))
     }
 
     /// With one menu open, the pointer opens the next one by passing over its title.

@@ -28,7 +28,7 @@ transparent and click-through; every way of giving it back undoes that first.
 ## Windows into icons
 
 The compositor can show a live picture of a window, also a minimised one, inside a window of ours (`DwmRegisterThumbnail`).
-The genie is up to 120 such pictures, each showing one row. Each animation is timed, and the next one uses more or fewer
+The genie is up to 140 such pictures, each showing one row. Each animation is timed, and the next one uses more or fewer
 rows to fit the computer; a slow one moves the window in one piece. The graphics card scales them; we only say where they go. No
 pixels of other programs are read, so there is nothing to copy and nothing to leak.
 
@@ -77,6 +77,23 @@ cannot overlap or shake, and the point under the pointer stays put.
 **Glass that stays readable.** The wallpaper is blurred and tinted, then its brightness is limited where text stands on
 it. The menu bar has no background; when a window lies under it, it gets one.
 
+## Small laptops
+
+Measured on a Mi NoteBook 14 (i5-10210U, Intel graphics of 2020, 125%), with `--speed`:
+
+- A stage has no picture of its own (`WS_EX_NOREDIRECTIONBITMAP`). As an ordinary window as big as the screen it first sent
+  8 MB of nothing to the graphics card; Mission Control missed 38 frames of 93, and now one or two of 119.
+- A sheet that only fades is not painted again, just shown stronger or weaker.
+- A stage is no bigger than the movement, and shows only windows that can be seen there.
+- 18 rows make a funnel at every refresh there, 28 only at every other. So the number of rows follows how many frames came
+  late, and not only how long we took.
+
+## Inner windows of Chromium
+
+Chrome, Edge, VS Code and others paint in a child window at their top left. When the space at the screen edge changes
+while they are being maximised, that child can stay a menu bar's height too high, and they only ever resize it, never move
+it. `apps::mend` looks at it whenever windows change, and puts it back.
+
 ## Measured from macOS 27
 
 Taken from published screenshots, relative to the icon where that makes sense:
@@ -110,6 +127,8 @@ search, nearly opaque).
 | `genie.rs` | windows flowing into icons |
 | `stage.rs`, `mission.rs` | the screen redrawn with live pictures, all windows side by side |
 | `grid.rs` | all apps, newest downloads |
+| `live.rs` | live activities: what plays, timers |
+| `speed.rs` | `--speed`: shows every movement and counts missed frames |
 | `update.rs` | new versions |
 | `wifi.rs` | networks around, joining known ones |
 | `taskbar.rs` | hiding the taskbar, the guard, space at the screen edges |

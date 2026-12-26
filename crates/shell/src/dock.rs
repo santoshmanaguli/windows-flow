@@ -666,7 +666,7 @@ impl Dock {
             }
             (Kind::App, [one]) => {
                 if active == Some(*one) {
-                    apps::minimize(*one)
+                    win::push(Event::Shrink(*one))
                 } else {
                     win::push(Event::Focus(*one))
                 }

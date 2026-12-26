@@ -1,0 +1,107 @@
+//! `windows-flow --speed`: shows every movement once, by itself, and writes down how
+//! smooth it was. For finding out why it is slow on somebody's computer.
+
+use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Do {
+    Nothing,
+    /// The pointer over the dock, from 0 to 1.
+    Dock(f32),
+    LeaveDock,
+    Panel(bool),
+    Settings(bool),
+    /// Into the dock, in so many rows.
+    In(usize),
+    Back,
+    Mission(bool),
+    End,
+}
+
+/// What starts when, in seconds, and under which name it is written down.
+const PLAN: [(f32, &str, Do); 18] = [
+    (0.0, "rest", Do::Nothing),
+    (1.0, "dock wave", Do::Dock(0.0)),
+    (4.0, "dock leaves", Do::LeaveDock),
+    (4.8, "control centre", Do::Panel(true)),
+    (5.6, "control centre", Do::Panel(false)),
+    (6.2, "window opens", Do::Settings(true)),
+    (7.2, "in, 1 row", Do::In(1)),
+    (7.9, "out, 1 row", Do::Back),
+    (8.6, "in, 14 rows", Do::In(14)),
+    (9.3, "out, 14 rows", Do::Back),
+    (10.0, "in, 28 rows", Do::In(28)),
+    (10.7, "out, 28 rows", Do::Back),
+    (11.4, "in, 60 rows", Do::In(60)),
+    (12.1, "out, 60 rows", Do::Back),
+    (12.8, "window closes", Do::Settings(false)),
+    (13.4, "mission control", Do::Mission(true)),
+    (14.4, "mission control", Do::Mission(false)),
+    (15.4, "", Do::End),
+];
+
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    frames: u32,
+    missed: u32,
+    work: f32,
+    worst_work: f32,
+    worst_gap: f32,
+}
+
+pub struct Speed {
+    begin: Instant,
+    at: usize,
+    sums: Vec<(&'static str, Sum)>,
+}
+
+impl Speed {
+    pub fn new() -> Self {
+        Self { begin: Instant::now(), at: 0, sums: Vec::new() }
+    }
+
+    /// What is to be done now.
+    pub fn next(&mut self) -> Do {
+        let t = self.begin.elapsed().as_secs_f32();
+        if self.at + 1 < PLAN.len() && t >= PLAN[self.at + 1].0 {
+            self.at += 1;
+            if !matches!(PLAN[self.at].2, Do::Dock(_)) {
+                return PLAN[self.at].2;
+            }
+        }
+        match PLAN[self.at].2 {
+            // Three times there and back.
+            Do::Dock(_) => Do::Dock(0.5 - 0.5 * ((t - PLAN[self.at].0) * std::f32::consts::TAU).cos()),
+            _ => Do::Nothing,
+        }
+    }
+
+    /// One picture: the time since the last one and the time we needed, in milliseconds.
+    pub fn frame(&mut self, gap: f32, work: f32, period: f32) {
+        let name = PLAN[self.at].1;
+        if self.sums.iter().all(|s| s.0 != name) {
+            self.sums.push((name, Sum::default()));
+        }
+        let Some((_, s)) = self.sums.iter_mut().find(|s| s.0 == name) else { return };
+        s.frames += 1;
+        s.missed += ((gap / period).round() as u32).saturating_sub(1);
+        s.work += work;
+        s.worst_work = s.worst_work.max(work);
+        s.worst_gap = s.worst_gap.max(gap);
+    }
+
+    pub fn report(&self, about: &str) -> String {
+        let mut text = format!(
+            "{about}\n{:<18}{:>8}{:>8}{:>10}{:>10}{:>10}\n",
+            "", "frames", "missed", "ms each", "worst", "longest"
+        );
+        for (name, s) in self.sums.iter().filter(|s| !s.0.is_empty()) {
+            let each = s.work / s.frames.max(1) as f32;
+            text += &format!(
+                "{name:<18}{:>8}{:>8}{each:>10.2}{:>10.2}{:>10.1}\n",
+                s.frames, s.missed, s.worst_work, s.worst_gap
+            );
+        }
+        text
+    }
+}

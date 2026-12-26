@@ -3,7 +3,7 @@ $bar = [U]::FindWindow("Shell_TrayWnd", $null)
 $down = "$env:USERPROFILE\Downloads"
 "a","report","photo list" | ForEach-Object { Set-Content "$down\$_.txt" "x" }
 New-Item -ItemType Directory -Force $data | Out-Null
-Set-Content "$data\config.txt" "corner_top_right = mission_control`nbattery_percent = true"
+Set-Content "$data\config.txt" "corner_top_right = mission_control`nbattery_percent = true`nkeep_taskbar = true"
 Start-Process $Exe; Start-Sleep 6
 Check "the dock is there" ((Ours "Windows Flow Dock") -ne 0)
 Check "the minimise animation of Windows is off" ((Animation) -eq 0)
@@ -58,7 +58,7 @@ Check "Alt+Tab goes to the settings" ([U]::GetForegroundWindow() -eq $s)
 
 $r = Rect $s; Say "settings at $($r.L) $($r.T)"
 # The pages are 34 apart, the first at 34 (shadow) + 74.
-foreach ($t in 1..4) { Click ($r.L + 120) ($r.T + 108 + 34 * $t); Start-Sleep 1; Picture "34-settings-$t" }
+foreach ($t in 0..5) { Click ($r.L + 120) ($r.T + 108 + 34 * $t); Start-Sleep 1; Picture "34-settings-$t" }
 # The colour of the page beside its title, with Windows light and then dark.
 $x, $y = ($r.L + 480), ($r.T + 60)
 $light = Bright $x $y; Light $false; Start-Sleep 3; $dark = Bright $x $y; Picture "35-dark"; Light $true; Start-Sleep 3
@@ -115,13 +115,20 @@ Start-Sleep -Milliseconds 300; Picture "45-carried-out"
 [U]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
 Check "an icon carried away leaves the dock" ((Pins).Length -lt $before)
 
+# A timer from the search, as a live activity.
+Press 0x12, 0x20; Start-Sleep 1
+foreach ($k in 0x54, 0x49, 0x4D, 0x45, 0x52, 0x20, 0x31, 0x32, 0x53) { Press $k }
+Start-Sleep 1; Picture "60-timer-typed"; Press 0x0D; Start-Sleep 2; Picture "61-timer-pill"
+$x = 0..120 | ForEach-Object { 560 + 2 * $_ } # the pill is found by eye in the picture
+Start-Sleep 11; Picture "62-timer-rings"
+
 Start-Process $Exe -ArgumentList "--quit"; Start-Sleep 3
 Check "it ended" ((Ours "Windows Flow Dock") -eq 0)
 Check "Windows has its animation back" ((Animation) -eq 1)
 Check "the taskbar is there" ([U]::IsWindowVisible($bar))
 
 # Killed at a bad moment, with the taskbar hidden: everything must come back.
-Add-Content "$data\config.txt" "`nhide_taskbar = true"
+Add-Content "$data\config.txt" "`nkeep_taskbar = false"
 Start-Process $Exe; Start-Sleep 6; Picture "50-without-taskbar"
 Check "the taskbar is hidden" (-not [U]::IsWindowVisible($bar))
 Check "the animation is off again" ((Animation) -eq 0)
@@ -130,3 +137,33 @@ $all | Where-Object CommandLine -notmatch "--guard" | ForEach-Object { Stop-Proc
 Start-Sleep 3
 Check "after a kill the taskbar is there" ([U]::IsWindowVisible($bar))
 Check "after a kill Windows has its animation" ((Animation) -eq 1)
+
+# Every movement once, first as Windows wants it (no animations), then on all the same.
+[U]::Pv(0x1043, 0, [IntPtr]0, 3) | Out-Null
+Add-Content "$data\config.txt" "`nkeep_taskbar = true`nmotion = on"
+Start-Process $Exe -ArgumentList "--speed"; Start-Sleep 24
+Say ((Get-Content "$data\speed.txt" -ErrorAction SilentlyContinue) -join "`n")
+Check "the speed test wrote its report" (Test-Path "$data\speed.txt")
+Check "with animations on, although Windows has them off" ((Get-Content "$data\speed.txt" -Raw) -match "animations on")
+
+# Out of the box the taskbar of Windows must never be seen, also where it was set to hide by
+# itself, with nothing maximised, and with the pointer at the foot of the screen.
+Start-Sleep 2
+[U]::Taskbar($bar, 1); Start-Sleep 2
+Set-Content "$data\config.txt" "keep_taskbar = false"
+$n = Start-Process notepad -PassThru; $h = Main-Window $n; [U]::MoveWindow($h, 80, 70, 700, 420, $true) | Out-Null
+Start-Process $Exe; Start-Sleep 6
+$seen = 0
+foreach ($way in 1..4) {
+  [U]::SetCursorPos(200, 500) | Out-Null; Start-Sleep -Milliseconds 300
+  foreach ($k in 0..40) {
+    [U]::SetCursorPos(200 + 3 * $k, [Math]::Min(767, 700 + 4 * $k)) | Out-Null; [U]::mouse_event(1, 0, 2, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 25
+    if ([U]::Shows($bar)) { $seen++ }
+  }
+  if ($way -eq 2) { Picture "70-foot"; [U]::ShowWindowAsync($h, 3) | Out-Null; Start-Sleep 2 }
+  if ($way -eq 3) { Picture "71-foot-maximised"; [U]::ShowWindowAsync($h, 9) | Out-Null; Start-Sleep 2 }
+}
+Check "the taskbar never shows at the foot of the screen" ($seen -eq 0)
+Start-Process $Exe -ArgumentList "--quit"; Start-Sleep 4
+Check "afterwards it hides by itself again, as before" ([U]::Taskbar($bar, -1) -eq 1)
+[U]::Taskbar($bar, 2) | Out-Null

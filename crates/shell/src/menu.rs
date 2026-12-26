@@ -221,7 +221,9 @@ impl Menu {
             self.mark.snap(self.mark.target);
             self.glow.snap(self.glow.target);
         }
-        self.sheet.step(dt, cx) | self.mark.step(dt) | self.glow.step(dt)
+        let moves = self.mark.step(dt) | self.glow.step(dt);
+        self.sheet.dirty |= moves;
+        self.sheet.step(dt, cx) | moves
     }
 
     pub fn paint(&mut self, cx: &mut Cx) {

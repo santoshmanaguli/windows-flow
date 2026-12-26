@@ -23,6 +23,13 @@ public static class U {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [StructLayout(LayoutKind.Sequential)] struct Bar { public int cb; public IntPtr h; public uint m, e; public R r; public IntPtr l; }
+  [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint m, ref Bar b);
+  // 1 hides by itself, 2 always there; -1 only asks.
+  public static int Taskbar(IntPtr h, int set) { var b = new Bar(); b.cb = Marshal.SizeOf(b); b.h = h; if (set < 0) return (int)SHAppBarMessage(4, ref b); b.l = (IntPtr)set; SHAppBarMessage(10, ref b); return set; }
+  [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h, out uint k, out byte a, out uint f);
+  // Can anything of this window be seen on the screen?
+  public static bool Shows(IntPtr h) { R r; GetWindowRect(h, out r); uint k, f; byte a; if (!GetLayeredWindowAttributes(h, out k, out a, out f) || (f & 2) == 0) a = 255; return IsWindowVisible(h) && a > 0 && r.T < 766; }
   [DllImport("user32.dll")] public static extern bool EnumWindows(E f, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", EntryPoint="SystemParametersInfoW")] public static extern bool Pv(uint a, uint b, IntPtr c, uint d);
