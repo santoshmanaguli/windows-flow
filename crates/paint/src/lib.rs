@@ -5,7 +5,9 @@
 //! Everything clips to the canvas, so callers may draw partly or wholly outside it.
 #![forbid(unsafe_code)]
 
+mod font;
 mod image;
+pub use font::Face;
 pub use image::{Backdrop, Image, Mask};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,15 +37,28 @@ impl Color {
     pub fn luma(self) -> f32 {
         self.r as f32 * 0.3 + self.g as f32 * 0.59 + self.b as f32 * 0.11
     }
-    /// The nearest colour that white text (on `dark`) or black text can be read on.
-    pub fn legible(self, dark: bool) -> Self {
+    /// Colours `k` times as strong, the same brightness.
+    pub fn vivid(self, k: f32) -> Self {
         let l = self.luma();
-        if dark && l > 92.0 {
-            Self { a: self.a, ..Color::BLACK.mix(self, 92.0 / l) }
-        } else if !dark && l < 188.0 {
-            Self { a: self.a, ..self.mix(Color::WHITE, (188.0 - l) / (255.0 - l)) }
-        } else {
+        let v = |v: u8| (l + (v as f32 - l) * k).clamp(0.0, 255.0) as u8;
+        Self { r: v(self.r), g: v(self.g), b: v(self.b), a: self.a }
+    }
+    /// Darkened as far as needed to be no brighter than `most`.
+    pub fn at_most(self, most: f32) -> Self {
+        let l = self.luma();
+        if l <= most {
             self
+        } else {
+            Self { a: self.a, ..Color::BLACK.mix(self, most / l) }
+        }
+    }
+    /// Lightened as far as needed to be no darker than `least`.
+    pub fn at_least(self, least: f32) -> Self {
+        let l = self.luma();
+        if l >= least {
+            self
+        } else {
+            Self { a: self.a, ..self.mix(Color::WHITE, (least - l) / (255.0 - l)) }
         }
     }
     pub fn premul(self) -> u32 {
@@ -482,8 +497,8 @@ mod tests {
     #[test]
     fn text_can_be_read_on_any_wallpaper() {
         for hex in [0xffffff, 0, 0xffee00, 0x0000ff, 0x808080, 0xff0000] {
-            assert!(Color::rgb(hex).legible(true).luma() <= 94.0);
-            assert!(Color::rgb(hex).legible(false).luma() >= 186.0);
+            assert!(Color::rgb(hex).at_most(92.0).luma() <= 94.0);
+            assert!(Color::rgb(hex).at_least(188.0).luma() >= 186.0);
         }
     }
 

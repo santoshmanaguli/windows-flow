@@ -32,8 +32,24 @@ and a slow frame causes no jump.
 **Magnification as an integral.** The dock is one line stretched around the pointer by a continuous function. Icons
 cannot overlap or shake, and the point under the pointer stays put.
 
-**Glass that stays readable.** The wallpaper is blurred and tinted, then its brightness is limited, so text can be read
-on any wallpaper without a heavy grey film over it.
+**Glass that stays readable.** The wallpaper is blurred and tinted, then its brightness is limited where text stands on
+it. The menu bar has no background; when a window lies under it, it gets one.
+
+## Measured from macOS 27
+
+Taken from published screenshots, relative to the icon plate where that makes sense:
+
+| | macOS | here |
+|---|---|---|
+| distance between icons | 1.31 plates | 1.30 |
+| height of the dock | 1.63 plates | 1.63 |
+| corner of the dock | about 0.35 of its height | 0.35 |
+| running dot | 0.08 plates, 0.076 of the height above the foot | same |
+| menu row, highlight | about 23 pt, round 8, `#007aff` | 24, 8, `#007aff` |
+| control centre | four columns, gap 0.19 of a cell, no panel behind | gap 0.18 |
+
+Three kinds of glass: *clear* (dock), *dim* (control centre, never too bright for white text) and *thick* (menus and
+search, nearly opaque).
 
 ## Parts
 
@@ -44,6 +60,7 @@ on any wallpaper without a heavy grey film over it.
 | `crates/shell/app.rs` | start, main loop, wiring |
 | `dock.rs`, `bar.rs`, `finder.rs` | the three things people see |
 | `sheet.rs`, `menu.rs`, `panel.rs` | glass that opens and closes, menus, control centre |
+| `glyph.rs` | all symbols |
 | `win.rs`, `text.rs` | see-through windows, event queue, text |
 | `apps.rs` | open windows, starting and closing programs |
 | `worker.rs` | everything slow |

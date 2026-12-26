@@ -2,7 +2,7 @@
 
 use crate::{
     apps,
-    bar::Bar,
+    bar::{Bar, Part, WINDOWS},
     cx::{Act, Cx},
     dock::Dock,
     finder::{self, Finder},
@@ -10,7 +10,7 @@ use crate::{
     panel::Panel,
     store, taskbar,
     win::{self, wide, Event, CLASS, WM_ASK_QUIT},
-    worker::{News, Workers},
+    worker::{News, Sound, Workers},
 };
 use std::{
     ffi::c_void,
@@ -178,6 +178,7 @@ fn run() -> Result<()> {
         let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         for (a, b) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
@@ -290,7 +291,13 @@ impl App {
                 }
             }
             Event::Wheel(h, by) if h == panel => self.panel.wheel(&self.cx, by),
-            Event::Blur(h) if h == panel => self.panel.sheet.blurred(),
+            Event::Blur(h) if h == panel => {
+                self.panel.sheet.blurred();
+                if !self.panel.sheet.open {
+                    self.cx.workers.sound(Sound::Detail(false));
+                    self.release_dock();
+                }
+            }
             Event::Key(k) if self.menu.sheet.open => {
                 let id = self.menu.key(k);
                 if id.is_some() || !self.menu.sheet.open {
@@ -298,13 +305,20 @@ impl App {
                 }
             }
             Event::Key(k) if self.panel.sheet.open => {
-                self.panel.key(k);
+                self.panel.key(&self.cx, k);
                 if !self.panel.sheet.open {
+                    self.release_dock();
                     self.give_back();
                 }
             }
             Event::Move(h, x, _) if h == dock => self.dock.moved(x),
-            Event::Move(h, x, _) if h == bar => self.bar.moved(x),
+            Event::Move(h, x, _) if h == bar => {
+                self.bar.moved(x);
+                if let Some(p) = self.bar.slid_to(x).filter(|_| self.menu.sheet.open && !self.from_dock) {
+                    self.bar.open = Some(p);
+                    self.act(Act::Menu);
+                }
+            }
             Event::Move(h, x, y) if h == find => self.finder.moved(&self.cx, x, y),
             Event::Leave(h) if h == dock => self.dock.left(),
             Event::Leave(h) if h == bar => self.bar.left(),
@@ -369,6 +383,11 @@ impl App {
         let Some(id) = id else { return };
         match Act::from_id(id) {
             Some(a) => self.act(a),
+            None if id >= WINDOWS => {
+                if let Some(h) = self.bar.windows.get(id - WINDOWS) {
+                    apps::focus(*h);
+                }
+            }
             None if self.from_dock => {
                 self.dock.picked(&mut self.cx, id);
                 self.refresh();
@@ -380,11 +399,13 @@ impl App {
     fn release_dock(&mut self) {
         self.dock.held = false;
         self.dock.left();
+        self.bar.open = None;
+        self.bar.dirty = true;
     }
 
     fn close_sheets(&mut self) {
         self.menu.sheet.close();
-        self.panel.sheet.close();
+        self.panel.close(&self.cx);
         self.release_dock();
         self.give_back();
     }
@@ -408,10 +429,11 @@ impl App {
                     self.dock.dirty = true;
                     self.finder.dirty = self.finder.open;
                 }
-                News::Backdrop(b) => {
-                    self.cx.back = b;
+                News::Detail(media, display) => self.panel.detail(&self.cx, media, display),
+                News::Glass(g) => {
+                    self.cx.glass = g;
                     self.dock.reglass(&self.cx);
-                    self.bar.reglass(&self.cx);
+                    self.bar.dirty = true;
                     for s in [&mut self.menu.sheet, &mut self.panel.sheet] {
                         if s.open {
                             s.reglass(&self.cx);
@@ -453,7 +475,11 @@ impl App {
             self.behind = (!front.is_invalid()).then_some(front);
         }
         let active = self.behind;
-        self.dock.update(&mut self.cx, apps::running(), active);
+        let running = apps::running();
+        let mine = running.iter().find(|r| active.is_some_and(|a| r.windows.contains(&a)));
+        self.bar.windows = mine.map(|r| r.windows.clone()).unwrap_or_default();
+        self.bar.check_cover(running.iter().flat_map(|r| r.windows.iter().copied()));
+        self.dock.update(&mut self.cx, running, active);
         if let Some(target) = active.and_then(apps::target_of) {
             let name = self.cx.names.get(&target);
             if self.bar.app != name {
@@ -523,8 +549,25 @@ impl App {
                 return self.menu.open(&mut self.cx, list, at);
             }
             Act::Controls => {
-                let (x, y) = (self.cx.screen.right, self.bar.corner(&self.cx).1);
-                return self.panel.open(&mut self.cx, x, y);
+                self.bar.open = Some(Part::Controls);
+                self.bar.dirty = true;
+                let y = self.bar.below(&self.cx);
+                return self.panel.open(&mut self.cx, y);
+            }
+            Act::About => return about(),
+            Act::SystemSettings => return apps::open("ms-settings:"),
+            Act::BatterySettings => return apps::open("ms-settings:batterysaver"),
+            Act::HideApp => return self.bar.windows.iter().for_each(|h| apps::minimize(*h)),
+            Act::HideOthers => {
+                let mine = &self.bar.windows;
+                let all = apps::running().into_iter().flat_map(|r| r.windows);
+                return all.filter(|h| !mine.contains(h)).for_each(apps::minimize);
+            }
+            Act::QuitApp => return self.bar.windows.iter().for_each(|h| apps::close(*h)),
+            Act::Minimize => return self.behind.into_iter().for_each(apps::minimize),
+            Act::Zoom => return self.behind.into_iter().for_each(apps::zoom),
+            Act::LeftHalf | Act::RightHalf => {
+                return self.behind.into_iter().for_each(|h| apps::half(h, a == Act::RightHalf));
             }
             Act::Dark => {
                 set_dark(!self.cx.dark);
@@ -575,6 +618,22 @@ impl App {
         self.bar.dirty = true;
         self.arrange();
     }
+}
+
+fn about() {
+    // On its own thread, so that the dock goes on moving behind it.
+    std::thread::spawn(|| {
+        let text = concat!(
+            "Taranga ",
+            env!("CARGO_PKG_VERSION"),
+            "\n\nA dock, menu bar and search for Windows.\nFree and open source under the GPL, version 3.",
+            "\nText is set in Inter, under the SIL Open Font License."
+        );
+        let text = wide(text);
+        unsafe {
+            MessageBoxW(None, PCWSTR(text.as_ptr()), w!("About Taranga"), MB_OK | MB_SETFOREGROUND);
+        }
+    });
 }
 
 /// Switch Windows and its programs between light and dark, as Settings does.

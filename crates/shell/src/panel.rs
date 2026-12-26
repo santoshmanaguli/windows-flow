@@ -1,12 +1,13 @@
-//! The control centre: network, dark mode, dock switches, volume and battery.
+//! The control centre: separate pieces of glass floating on the wallpaper, on a grid of
+//! four columns. White means on.
 
 use crate::{
     apps,
-    bar::{battery, net, speaker},
-    cx::{Act, Cx},
+    cx::{Act, Cx, Material},
+    glyph,
     menu::ACCENT,
     sheet::Sheet,
-    worker::{Net, Sound, Status},
+    worker::{Media, Net, Sound, Status},
 };
 use taranga_core::motion::Spring;
 use taranga_paint::{Canvas, Color, Rect};
@@ -15,119 +16,197 @@ use windows::{
     Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE},
 };
 
-const WIDTH: f32 = 316.0;
-const PAD: f32 = 12.0;
-const TILE: f32 = 58.0;
-const SLIDER: f32 = 72.0;
-const POWER: f32 = 48.0;
+const CELL: f32 = 66.0;
+const GAP: f32 = 12.0;
+const WIDTH: f32 = 4.0 * CELL + 3.0 * GAP;
+/// Room below for the name of what the pointer is on.
+const CAPTION: f32 = 34.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Part {
     Net,
-    Dark,
-    AutoHide,
+    Bluetooth,
+    Cast,
+    Media,
+    Back,
+    Play,
+    Next,
+    Focus,
+    Dock,
     Taskbar,
+    Display,
+    Sound,
     Mute,
-    Slider,
-    Battery,
+    Dark,
+    Calculator,
+    Timer,
+    Capture,
 }
 
-const TILES: [Part; 4] = [Part::Net, Part::Dark, Part::AutoHide, Part::Taskbar];
+impl Part {
+    fn name(self) -> &'static str {
+        match self {
+            Part::Bluetooth => "Bluetooth",
+            Part::Cast => "Cast to a screen",
+            Part::Dock => "Hide dock automatically",
+            Part::Taskbar => "Hide Windows taskbar",
+            Part::Dark => "Dark mode",
+            Part::Calculator => "Calculator",
+            Part::Timer => "Timer",
+            Part::Capture => "Screenshot",
+            Part::Mute => "Mute",
+            _ => "",
+        }
+    }
+}
+
+const SWITCHES: [Part; 3] = [Part::Dock, Part::Taskbar, Part::Dark];
 
 pub struct Panel {
     pub sheet: Sheet,
     pub status: Status,
+    media: Media,
+    /// Brightness in percent, where Windows lets us set it.
+    display: Option<u8>,
     hot: Option<Part>,
-    dragging: bool,
-    /// How full the slider looks; follows the real volume.
-    level: Spring,
-    /// How switched on each tile looks.
-    lit: [Spring; 4],
+    dragging: Option<Part>,
+    sound_level: Spring,
+    display_level: Spring,
+    lit: [Spring; 3],
 }
 
 impl Panel {
     pub fn new() -> Result<Self> {
+        let level = Spring::new(0.0, 0.16, 1.0);
         Ok(Self {
-            sheet: Sheet::new(w!("Taranga Control Centre"))?,
+            sheet: Sheet::new(w!("Taranga Control Centre"), Material::Dim)?,
             status: Status::default(),
+            media: Media::default(),
+            display: None,
             hot: None,
-            dragging: false,
-            level: Spring::new(0.0, 0.16, 1.0),
-            lit: [Spring::new(0.0, 0.2, 1.0); 4],
+            dragging: None,
+            sound_level: level,
+            display_level: level,
+            lit: [Spring::new(0.0, 0.18, 1.0); 3],
         })
     }
 
     pub fn news(&mut self, s: Status) {
-        // While the slider is held, the hand knows better than an old report.
-        let volume = if self.dragging { self.status.volume } else { s.volume };
+        // While a slider is held, the hand knows better than an old report.
+        let volume = if self.dragging == Some(Part::Sound) { self.status.volume } else { s.volume };
         self.status = Status { volume, ..s };
-        self.level.target = self.status.volume.unwrap_or(0) as f32 / 100.0;
+        self.sound_level.target = self.status.volume.unwrap_or(0) as f32 / 100.0;
+        self.sheet.dirty = true;
+    }
+
+    /// News that is only asked for while the panel is open.
+    pub fn detail(&mut self, cx: &Cx, media: Media, display: Option<u8>) {
+        self.media = media;
+        let grown = self.display.is_some() != display.is_some();
+        if self.dragging != Some(Part::Display) {
+            self.display = display;
+            self.display_level.target = display.unwrap_or(0) as f32 / 100.0;
+        }
+        if grown && self.sheet.open {
+            self.display_level.snap(self.display_level.target);
+            let (w, h) = self.size(cx);
+            self.sheet.resize(cx, w, h);
+        }
         self.sheet.dirty = true;
     }
 
     fn on(&self, cx: &Cx, p: Part) -> bool {
         match p {
-            Part::Net => self.status.net != Net::None,
             Part::Dark => cx.dark,
-            Part::AutoHide => cx.cfg.auto_hide,
+            Part::Dock => cx.cfg.auto_hide,
             Part::Taskbar => cx.cfg.hide_taskbar,
             _ => false,
         }
     }
 
-    pub fn open(&mut self, cx: &mut Cx, x: i32, y: i32) {
-        let f = cx.scale;
-        let mut h = PAD + 2.0 * (TILE + 10.0);
-        for (there, tall) in [(self.status.volume.is_some(), SLIDER), (self.status.battery.is_some(), POWER)]
-        {
-            if there {
-                h += tall + 10.0;
-            }
-        }
-        for (i, p) in TILES.into_iter().enumerate() {
-            self.lit[i].snap(self.on(cx, p) as u8 as f32);
-        }
-        self.level.snap(self.level.target);
-        self.hot = None;
-        self.sheet.open(cx, x - (WIDTH * f) as i32, y, WIDTH * f, (h + PAD - 10.0) * f, false);
-        self.paint(cx);
-        self.sheet.appear();
+    fn size(&self, cx: &Cx) -> (f32, f32) {
+        let rows = 4 + self.display.is_some() as i32 + self.status.volume.is_some() as i32;
+        let h = rows as f32 * (CELL + GAP) + CAPTION;
+        (WIDTH * cx.scale, h * cx.scale)
     }
 
-    /// The parts and where they are inside the window.
+    pub fn open(&mut self, cx: &mut Cx, y: i32) {
+        for (i, p) in SWITCHES.into_iter().enumerate() {
+            self.lit[i].snap(self.on(cx, p) as u8 as f32);
+        }
+        self.sound_level.snap(self.sound_level.target);
+        self.display_level.snap(self.display_level.target);
+        self.hot = None;
+        let (w, h) = self.size(cx);
+        let x = cx.screen.right - (w + 12.0 * cx.scale) as i32;
+        self.sheet.open(cx, x, y, w, h, false);
+        self.paint(cx);
+        self.sheet.appear();
+        cx.workers.sound(Sound::Detail(true));
+    }
+
+    pub fn close(&mut self, cx: &Cx) {
+        if self.sheet.open {
+            self.sheet.close();
+            cx.workers.sound(Sound::Detail(false));
+        }
+    }
+
+    /// The parts and where they are inside the window. Buttons on a piece come before it.
     fn parts(&self, cx: &Cx) -> Vec<(Part, Rect)> {
         let (f, g) = (cx.scale, self.sheet.glass(cx));
-        let w = (WIDTH - 2.0 * PAD - 10.0) / 2.0;
-        let at = |x: f32, y: f32, w: f32, h: f32| Rect::new(g.x + x * f, g.y + y * f, w * f, h * f);
-        let mut all: Vec<_> = TILES
-            .into_iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let (col, row) = ((i % 2) as f32, (i / 2) as f32);
-                (p, at(PAD + col * (w + 10.0), PAD + row * (TILE + 10.0), w, TILE))
-            })
-            .collect();
-        let mut y = PAD + 2.0 * (TILE + 10.0);
-        if self.status.volume.is_some() {
-            all.push((Part::Mute, at(PAD + 6.0, y + 30.0, 34.0, 34.0)));
-            all.push((Part::Slider, at(PAD + 44.0, y + 30.0, WIDTH - 2.0 * PAD - 58.0, 34.0)));
-            y += SLIDER + 10.0;
+        let at = |col: f32, row: f32, w: f32, h: f32| {
+            let span = |n: f32| n * CELL + (n - 1.0) * GAP;
+            let step = CELL + GAP;
+            Rect::new(g.x + col * step * f, g.y + row * step * f, span(w) * f, span(h) * f)
+        };
+        let media = at(2.0, 0.0, 2.0, 2.0);
+        let button = |i: f32| {
+            Rect::new(media.x + (12.0 + i * 40.0) * f, media.bottom() - 42.0 * f, 40.0 * f, 34.0 * f)
+        };
+        let mut all = vec![
+            (Part::Net, at(0.0, 0.0, 2.0, 1.0)),
+            (Part::Bluetooth, at(0.0, 1.0, 1.0, 1.0)),
+            (Part::Cast, at(1.0, 1.0, 1.0, 1.0)),
+            (Part::Back, button(0.0)),
+            (Part::Play, button(1.0)),
+            (Part::Next, button(2.0)),
+            (Part::Media, media),
+            (Part::Focus, at(0.0, 2.0, 2.0, 1.0)),
+            (Part::Dock, at(2.0, 2.0, 1.0, 1.0)),
+            (Part::Taskbar, at(3.0, 2.0, 1.0, 1.0)),
+        ];
+        let mut row = 3.0;
+        if self.display.is_some() {
+            all.push((Part::Display, at(0.0, row, 4.0, 1.0)));
+            row += 1.0;
         }
-        if self.status.battery.is_some() {
-            all.push((Part::Battery, at(PAD, y, WIDTH - 2.0 * PAD, POWER)));
+        if self.status.volume.is_some() {
+            let r = at(0.0, row, 4.0, 1.0);
+            all.push((Part::Mute, Rect::new(r.x + 8.0 * f, r.bottom() - 34.0 * f, 28.0 * f, 28.0 * f)));
+            all.push((Part::Sound, r));
+            row += 1.0;
+        }
+        for (i, p) in [Part::Dark, Part::Calculator, Part::Timer, Part::Capture].into_iter().enumerate() {
+            all.push((p, at(i as f32, row, 1.0, 1.0)));
         }
         all
     }
 
-    fn at(&self, cx: &Cx, x: i32, y: i32) -> Option<(Part, Rect)> {
-        self.parts(cx).into_iter().find(|(_, r)| r.contains(x as f32, y as f32))
+    /// The bar of a slider inside its piece.
+    fn track(r: &Rect, f: f32) -> Rect {
+        Rect::new(r.x + 38.0 * f, r.bottom() - 24.0 * f, r.w - 76.0 * f, 8.0 * f)
+    }
+
+    fn at(&self, cx: &Cx, x: i32, y: i32) -> Option<Part> {
+        self.parts(cx).into_iter().find(|(_, r)| r.contains(x as f32, y as f32)).map(|p| p.0)
     }
 
     pub fn moved(&mut self, cx: &Cx, x: i32, y: i32) {
-        if self.dragging {
+        if self.dragging.is_some() {
             return self.drag(cx, x);
         }
-        let hot = self.at(cx, x, y).map(|p| p.0);
+        let hot = self.at(cx, x, y);
         if hot != self.hot {
             self.hot = hot;
             self.sheet.dirty = true;
@@ -140,8 +219,8 @@ impl Panel {
     }
 
     pub fn down(&mut self, cx: &Cx, x: i32, y: i32) {
-        if let Some((Part::Slider, _)) = self.at(cx, x, y) {
-            self.dragging = true;
+        if let Some(p @ (Part::Sound | Part::Display)) = self.at(cx, x, y) {
+            self.dragging = Some(p);
             unsafe {
                 SetCapture(self.sheet.surf.hwnd);
             }
@@ -150,58 +229,74 @@ impl Panel {
     }
 
     fn drag(&mut self, cx: &Cx, x: i32) {
-        let Some((_, r)) = self.parts(cx).into_iter().find(|p| p.0 == Part::Slider) else { return };
-        let v = (((x as f32 - r.x) / r.w).clamp(0.0, 1.0) * 100.0).round() as u8;
-        if self.status.volume != Some(v) {
+        let Some(p) = self.dragging else { return };
+        let Some((_, r)) = self.parts(cx).into_iter().find(|q| q.0 == p) else { return };
+        let t = Self::track(&r, cx.scale);
+        let v = (((x as f32 - t.x) / t.w).clamp(0.0, 1.0) * 100.0).round() as u8;
+        if p == Part::Sound && self.status.volume != Some(v) {
             self.status.volume = Some(v);
             self.status.muted = false;
-            self.level.snap(v as f32 / 100.0);
-            self.sheet.dirty = true;
+            self.sound_level.snap(v as f32 / 100.0);
             cx.workers.sound(Sound::Set(v));
+        } else if p == Part::Display && self.display != Some(v) {
+            self.display = Some(v);
+            self.display_level.snap(v as f32 / 100.0);
+            cx.workers.sound(Sound::Display(v));
         }
+        self.sheet.dirty = true;
     }
 
     pub fn click(&mut self, cx: &Cx, x: i32, y: i32) -> Option<Act> {
-        if std::mem::take(&mut self.dragging) {
+        if self.dragging.take().is_some() {
             unsafe {
                 let _ = ReleaseCapture();
             }
             return None;
         }
-        match self.at(cx, x, y)?.0 {
-            Part::Net => {
-                self.sheet.close();
-                apps::open("ms-availablenetworks:");
-            }
-            Part::Battery => {
-                self.sheet.close();
-                apps::open("ms-settings:batterysaver");
-            }
+        let place = match self.at(cx, x, y)? {
             Part::Dark => return Some(Act::Dark),
-            Part::AutoHide => return Some(Act::AutoHide),
+            Part::Dock => return Some(Act::AutoHide),
             Part::Taskbar => return Some(Act::HideTaskbar),
-            Part::Mute => cx.workers.sound(Sound::ToggleMute),
-            Part::Slider => {}
-        }
+            Part::Mute => {
+                cx.workers.sound(Sound::ToggleMute);
+                return None;
+            }
+            p @ (Part::Back | Part::Play | Part::Next) => {
+                cx.workers.sound(Sound::Player((p == Part::Next) as i32 - (p == Part::Back) as i32));
+                return None;
+            }
+            Part::Media | Part::Sound | Part::Display => return None,
+            Part::Net => "ms-availablenetworks:",
+            Part::Bluetooth => "ms-settings:bluetooth",
+            Part::Cast => "ms-settings-connectabledevices:devicediscovery",
+            Part::Focus => "ms-settings:quiethours",
+            Part::Calculator => "calculator:",
+            Part::Timer => "ms-clock:",
+            Part::Capture => "ms-screenclip:",
+        };
+        self.close(cx);
+        apps::open(place);
         None
     }
 
     pub fn wheel(&mut self, cx: &Cx, by: i32) {
-        cx.workers.sound(Sound::Change(if by > 0 { 2 } else { -2 }));
+        if matches!(self.hot, Some(Part::Sound | Part::Mute)) {
+            cx.workers.sound(Sound::Change(if by > 0 { 2 } else { -2 }));
+        }
     }
 
-    pub fn key(&mut self, key: u16) {
+    pub fn key(&mut self, cx: &Cx, key: u16) {
         if key == VK_ESCAPE.0 {
-            self.sheet.close();
+            self.close(cx);
         }
     }
 
     pub fn step(&mut self, dt: f32, cx: &Cx) -> bool {
         let mut busy = self.sheet.step(dt, cx);
-        for (i, p) in TILES.into_iter().enumerate() {
+        for (i, p) in SWITCHES.into_iter().enumerate() {
             self.lit[i].target = self.on(cx, p) as u8 as f32;
         }
-        for s in self.lit.iter_mut().chain([&mut self.level]) {
+        for s in self.lit.iter_mut().chain([&mut self.sound_level, &mut self.display_level]) {
             if cx.calm && !s.at_rest() {
                 s.snap(s.target);
                 self.sheet.dirty = true;
@@ -214,115 +309,115 @@ impl Panel {
     pub fn paint(&mut self, cx: &mut Cx) {
         let parts = self.parts(cx);
         let (s, hot) = (self.status, self.hot);
-        let level = self.level.value.clamp(0.0, 1.0);
+        let media = self.media.clone();
+        let sound = self.sound_level.value.clamp(0.0, 1.0);
+        let display = self.display_level.value.clamp(0.0, 1.0);
         let lit = self.lit.map(|l| l.value.clamp(0.0, 1.0));
-        let on = TILES.map(|p| self.on(cx, p));
-        self.sheet.paint(cx, 20.0 * cx.scale, |c, cx, _| {
+        self.sheet.paint(cx, None, |c, cx, strip, g| {
             let f = cx.scale;
-            let ink = cx.ink();
-            let card = |c: &mut Canvas, r: Rect, hot: bool| {
-                let base = if cx.dark { 0.09 } else { 0.42 };
-                c.rrect(r, 14.0 * f, Color::WHITE.alpha(base + if hot { 0.07 } else { 0.0 }));
-                c.outline(r, 14.0 * f, 1.0, Color::WHITE.alpha(0.09));
+            let ink = Color::WHITE;
+            for (p, r) in &parts {
+                if matches!(p, Part::Back | Part::Play | Part::Next | Part::Mute) {
+                    continue;
+                }
+                let round = if *p == Part::Media { 26.0 * f } else { CELL * f / 2.0 };
+                cx.plate(c, *r, round, strip, Material::Dim, 14.0 * f);
+                let over = hot == Some(*p) && !matches!(p, Part::Media | Part::Sound | Part::Display);
+                if over {
+                    c.rrect(*r, round, ink.alpha(0.10));
+                }
+            }
+            let mut words = |c: &mut Canvas, x: f32, mid: f32, room: f32, a: &str, b: &str| {
+                let m = cx.text.get(a, 13.0 * f, true, room);
+                if b.is_empty() {
+                    return c.mask(&m, x, mid - m.h as f32 / 2.0, ink);
+                }
+                let n = cx.text.get(b, 11.0 * f, false, room);
+                let top = mid - (m.h + n.h) as f32 / 2.0;
+                c.mask(&m, x, top, ink);
+                c.mask(&n, x, top + m.h as f32, ink.alpha(0.66));
             };
-            // Backgrounds first; the closure borrows the settings.
             for (p, r) in &parts {
-                match p {
-                    Part::Mute | Part::Slider => {}
-                    _ => card(c, *r, hot == Some(*p)),
+                let o = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                let near = (r.x + 33.0 * f, o.1);
+                let k = SWITCHES.iter().position(|q| q == p).map_or(0.0, |i| lit[i]);
+                if k > 0.0 {
+                    c.rrect(*r, CELL * f / 2.0, Color::WHITE.alpha(k));
                 }
-            }
-            if let Some((_, m)) = parts.iter().find(|p| p.0 == Part::Mute) {
-                let r = Rect::new(m.x - 6.0 * f, m.y - 30.0 * f, (WIDTH - 2.0 * PAD) * f, SLIDER * f);
-                card(c, r, false);
-            }
-            for (p, r) in &parts {
-                let mid = r.y + r.h / 2.0;
+                let tone = ink.mix(ACCENT, k);
                 match p {
-                    Part::Net | Part::Dark | Part::AutoHide | Part::Taskbar => {
-                        let i = TILES.iter().position(|t| t == p).unwrap_or(0);
-                        let o = (r.x + 28.0 * f, mid);
-                        c.circle(o, 16.0 * f, ink.alpha(0.13).mix(ACCENT, lit[i]));
-                        glyph(c, *p, o, f, s.net, ink.mix(Color::WHITE, lit[i]));
-                        let (name, state) = match p {
-                            Part::Net => match s.net {
-                                Net::Wifi(_) => ("Wi-Fi", "Connected"),
-                                Net::Cable => ("Network", "Cable"),
-                                Net::None => ("Network", "Offline"),
-                            },
-                            Part::Dark => ("Dark mode", if on[i] { "On" } else { "Off" }),
-                            Part::AutoHide => ("Dock", if on[i] { "Hides itself" } else { "Always shown" }),
-                            _ => ("Taskbar", if on[i] { "Hidden" } else { "Shown" }),
+                    Part::Net => {
+                        let on = s.net != Net::None;
+                        c.circle(near, 18.5 * f, ink.alpha(if on { 1.0 } else { 0.22 }));
+                        glyph::net(c, near, f * 1.15, s.net, if on { ACCENT } else { ink });
+                        let (a, b) = match s.net {
+                            Net::Wifi(_) => ("Wi-Fi", "Connected"),
+                            Net::Cable => ("Ethernet", "Connected"),
+                            Net::None => ("Wi-Fi", "Off"),
                         };
-                        let room = r.w - 62.0 * f;
-                        let a = cx.text.get(name, 13.0 * f, true, room);
-                        let b = cx.text.get(state, 11.5 * f, false, room);
-                        let top = mid - (a.h + b.h) as f32 / 2.0;
-                        c.mask(&a, r.x + 53.0 * f, top, ink);
-                        c.mask(&b, r.x + 53.0 * f, top + a.h as f32, ink.alpha(0.62));
+                        words(c, r.x + 60.0 * f, o.1, r.w - 70.0 * f, a, b);
                     }
-                    Part::Mute => {
-                        let m = cx.text.get("Sound", 13.0 * f, true, 200.0 * f);
-                        c.mask(&m, r.x + 6.0 * f, r.y - 22.0 * f, ink);
-                        let value =
-                            if s.muted { "Muted".into() } else { format!("{}%", s.volume.unwrap_or(0)) };
-                        let v = cx.text.get(&value, 12.0 * f, false, 90.0 * f);
-                        let end = r.x + (WIDTH - 2.0 * PAD - 20.0) * f;
-                        c.mask(&v, end - v.w as f32, r.y - 21.0 * f, ink.alpha(0.62));
-                        if hot == Some(Part::Mute) {
-                            c.circle((r.x + r.w / 2.0, mid), 15.0 * f, ink.alpha(0.12));
+                    Part::Focus => {
+                        c.circle(near, 18.5 * f, ink.alpha(0.22));
+                        glyph::moon(c, near, f, ink);
+                        words(c, r.x + 60.0 * f, o.1, r.w - 70.0 * f, "Focus", "");
+                    }
+                    Part::Media => {
+                        let art = Rect::new(r.x + 14.0 * f, r.y + 14.0 * f, 40.0 * f, 40.0 * f);
+                        c.rrect(art, 9.0 * f, ink.alpha(0.18));
+                        glyph::note(c, (art.x + 20.0 * f, art.y + 20.0 * f), f, ink.alpha(0.85));
+                        let (a, b) = (media.title.as_str(), media.artist.as_str());
+                        let a = if a.is_empty() { "Not Playing" } else { a };
+                        words(c, r.x + 14.0 * f, r.y + 78.0 * f, r.w - 26.0 * f, a, b);
+                    }
+                    Part::Back | Part::Play | Part::Next => {
+                        let turn = (*p == Part::Next) as i32 - (*p == Part::Back) as i32;
+                        let a = if !media.there {
+                            0.35
+                        } else if hot == Some(*p) {
+                            0.8
+                        } else {
+                            1.0
+                        };
+                        glyph::transport(c, o, f, turn, media.playing, ink.alpha(a));
+                    }
+                    Part::Sound | Part::Display => {
+                        let (name, level) =
+                            if *p == Part::Sound { ("Sound", sound) } else { ("Display", display) };
+                        words(c, r.x + 18.0 * f, r.y + 20.0 * f, 200.0 * f, name, "");
+                        let t = Panel::track(r, f);
+                        c.rrect(t, t.h / 2.0, ink.alpha(0.28));
+                        let quiet = *p == Part::Sound && s.muted;
+                        let full = Rect { w: (t.w * level).max(t.h * (level > 0.0) as u8 as f32), ..t };
+                        c.rrect(full, t.h / 2.0, ink.alpha(if quiet { 0.4 } else { 0.97 }));
+                        let y = t.y + t.h / 2.0;
+                        let (a, b) = ((r.x + 23.0 * f, y), (r.right() - 23.0 * f, y));
+                        if *p == Part::Sound {
+                            glyph::speaker(c, a, f * 0.95, 0, s.muted, ink);
+                            glyph::speaker(c, b, f * 0.95, 3, false, ink);
+                        } else {
+                            glyph::sun(c, a, f, false, ink);
+                            glyph::sun(c, b, f, true, ink);
                         }
-                        speaker(c, (r.x + r.w / 2.0, mid), f, s.volume.unwrap_or(0), s.muted, ink);
                     }
-                    Part::Slider => {
-                        let knob = 9.0 * f;
-                        let track = Rect::new(r.x, mid - 3.0 * f, r.w, 6.0 * f);
-                        c.rrect(track, 3.0 * f, ink.alpha(0.17));
-                        let x = r.x + knob + (r.w - 2.0 * knob) * level;
-                        let tone = if s.muted { ink.alpha(0.35) } else { ACCENT };
-                        c.rrect(Rect { w: x - r.x, ..track }, 3.0 * f, tone);
-                        let k = Rect::new(x - knob, mid - knob, 2.0 * knob, 2.0 * knob);
-                        c.shadow(k, knob, 5.0 * f, 1.5 * f, Color::BLACK.alpha(0.35));
-                        c.circle((x, mid), knob, Color::WHITE);
-                    }
-                    Part::Battery => {
-                        let level = s.battery.unwrap_or(0);
-                        battery(c, (r.x + 30.0 * f, mid), f * 1.1, level, s.charging, ink);
-                        let m = cx.text.get("Battery", 13.0 * f, true, 120.0 * f);
-                        c.mask(&m, r.x + 53.0 * f, mid - m.h as f32 / 2.0, ink);
-                        let how = if s.charging { "plugged in" } else { "on battery" };
-                        let m = cx.text.get(&format!("{level}%, {how}"), 12.0 * f, false, 160.0 * f);
-                        c.mask(
-                            &m,
-                            r.right() - 14.0 * f - m.w as f32,
-                            mid - m.h as f32 / 2.0,
-                            ink.alpha(0.62),
-                        );
-                    }
+                    Part::Mute => {}
+                    Part::Bluetooth => glyph::bluetooth(c, o, f * 1.25, tone),
+                    Part::Cast => glyph::cast(c, o, f * 1.2, tone),
+                    Part::Dock => glyph::dock(c, o, f * 1.2, tone),
+                    Part::Taskbar => glyph::taskbar(c, o, f * 1.2, tone),
+                    Part::Dark => glyph::contrast(c, o, f * 1.35, tone),
+                    Part::Calculator => glyph::calculator(c, o, f * 1.2, tone),
+                    Part::Timer => glyph::timer(c, o, f * 1.3, tone),
+                    Part::Capture => glyph::capture(c, o, f * 1.2, tone),
                 }
+            }
+            if let Some(name) = hot.map(Part::name).filter(|n| !n.is_empty()) {
+                let m = cx.text.get(name, 12.0 * f, false, g.w);
+                let (w, h) = (m.w as f32 + 24.0 * f, 25.0 * f);
+                let r = Rect::new(g.x + (g.w - w) / 2.0, g.bottom() - CAPTION * f + 3.0 * f, w, h);
+                cx.plate(c, r, h / 2.0, strip, Material::Dim, 8.0 * f);
+                c.mask(&m, r.x + 12.0 * f, r.y + (h - m.h as f32) / 2.0, ink);
             }
         });
-    }
-}
-
-fn glyph(c: &mut Canvas, p: Part, o: (f32, f32), f: f32, n: Net, ink: Color) {
-    let screen = Rect::new(o.0 - 8.0 * f, o.1 - 6.0 * f, 16.0 * f, 12.0 * f);
-    match p {
-        Part::Net => net(c, o, f, n, ink),
-        // A disc, half of it filled.
-        Part::Dark => {
-            let r = 6.6 * f;
-            let bounds = Rect::new(o.0 - r, o.1 - r, 2.0 * r, 2.0 * r);
-            c.arc(o, r, 1.5 * f, 0.0, std::f32::consts::PI, ink);
-            c.shape(bounds, ink, |x, y| ((x - o.0).hypot(y - o.1) - r).max(o.0 - x));
-        }
-        Part::AutoHide => {
-            c.outline(screen, 2.6 * f, 1.5 * f, ink);
-            c.rrect(Rect::new(o.0 - 4.5 * f, o.1 + 1.0 * f, 9.0 * f, 2.6 * f), 1.2 * f, ink);
-        }
-        _ => {
-            c.outline(screen, 2.6 * f, 1.5 * f, ink);
-            c.line((o.0 - 5.6 * f, o.1 + 2.6 * f), (o.0 + 5.6 * f, o.1 + 2.6 * f), 1.4 * f, ink.alpha(0.6));
-        }
     }
 }

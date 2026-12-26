@@ -13,13 +13,19 @@ use std::{
 };
 use taranga_paint::{Backdrop, Canvas, Color, Image, Rect};
 use windows::{
-    core::{Result, GUID, PCWSTR},
+    core::{w, Result, GUID, PCWSTR},
+    Media::Control::{
+        GlobalSystemMediaTransportControlsSession as Session,
+        GlobalSystemMediaTransportControlsSessionManager as Manager,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
+    },
     Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation},
     Win32::{
         Foundation::*,
         Graphics::{Gdi::*, Imaging::*},
         Media::Audio::{Endpoints::IAudioEndpointVolume, *},
-        System::{Com::*, Power::*},
+        Storage::FileSystem::*,
+        System::{Com::*, Power::*, IO::DeviceIoControl},
         UI::{Shell::*, WindowsAndMessaging::*},
     },
 };
@@ -50,9 +56,31 @@ pub enum Net {
     Wifi(u8),
 }
 
+/// What is playing, as told by the player itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Media {
+    pub there: bool,
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+}
+
+/// The wallpaper as seen through each kind of glass.
+pub struct Glasses {
+    /// The dock: clear.
+    pub clear: Backdrop,
+    /// The control centre: clear, but never too bright for white text.
+    pub dim: Backdrop,
+    /// Menus and search: nearly opaque.
+    pub thick: Backdrop,
+    /// The top of the screen is so light that text on it must be dark.
+    pub light_top: bool,
+}
+
 pub enum News {
     Icon(String, Option<Image>),
-    Backdrop(Backdrop),
+    Glass(Box<Glasses>),
+    Detail(Media, Option<u8>),
     Apps(Vec<Entry>),
     Files(Vec<Entry>),
     Status(Status),
@@ -62,6 +90,12 @@ pub enum Sound {
     Change(i32),
     ToggleMute,
     Set(u8),
+    /// Brightness of the built-in screen, percent.
+    Display(u8),
+    /// Go back (-1), play or pause (0), or go on (1).
+    Player(i32),
+    /// Start or stop looking at what plays and how bright the screen is.
+    Detail(bool),
 }
 
 /// Look of the glass for one screen.
@@ -114,6 +148,8 @@ impl Workers {
             news,
             icons: spawn(&post, |rx: Receiver<(String, i32, bool)>, post| {
                 for (target, size, plate) in rx {
+                    // The bin and folders stand on the dock as they are.
+                    let plate = plate && !target.starts_with("::") && !target.starts_with("shell:Down");
                     let img = icon(&target, size).map(|i| if plate { dress(i, size) } else { i });
                     post.send(News::Icon(target, img));
                 }
@@ -128,7 +164,7 @@ impl Workers {
             }),
             wall: spawn(&post, |rx: Receiver<Glass>, post| {
                 for g in rx {
-                    post.send(News::Backdrop(backdrop(g)));
+                    post.send(News::Glass(Box::new(glasses(g))));
                 }
             }),
             sound: spawn(&post, watch),
@@ -261,24 +297,44 @@ fn dress(icon: Image, size: i32) -> Image {
     let mut px = vec![0; (size * size) as usize];
     let mut c = Canvas::new(&mut px, size, size);
     let r = Rect::new(0.0, 0.0, s, s).grow(-s * PLATE_GAP);
-    c.shadow(r, r.w * 0.235, s * 0.04, s * 0.012, Color::BLACK.alpha(0.3));
-    c.gradient(r, r.w * 0.235, Color::rgb(0xffffff), Color::rgb(0xe4e7ee));
-    c.image(&icon, r.grow(-r.w * 0.11), 1.0);
-    c.rim(r, r.w * 0.235, 1.0f32.max(s / 128.0), Color::WHITE, Color::BLACK.alpha(0.1));
+    let round = r.w * 0.27;
+    c.shadow(r, round, s * 0.035, s * 0.01, Color::BLACK.alpha(0.22));
+    c.gradient(r, round, Color::rgb(0xffffff), Color::rgb(0xeff0f4));
+    c.image(&icon, r.grow(-r.w * 0.13), 1.0);
     Image::new(size, size, px)
 }
 
 // ---- wallpaper
 
-fn backdrop(g: Glass) -> Backdrop {
-    let tint = if g.dark { Color::rgb(0x14151a).alpha(0.26) } else { Color::rgb(0xf6f6f8).alpha(0.4) };
-    match wallpaper(g.w, g.h) {
-        Ok((w, h, px)) => Backdrop::new(w, h, px, (g.w, g.h), tint, 1.6, g.dark),
-        Err(_) => {
-            let bgr = unsafe { GetSysColor(COLOR_BACKGROUND) };
-            let c = Color { r: bgr as u8, g: (bgr >> 8) as u8, b: (bgr >> 16) as u8, a: 255 };
-            Backdrop::plain(c.mix(Color { a: 255, ..tint }, tint.a as f32 / 255.0).legible(g.dark))
-        }
+pub fn glasses(g: Glass) -> Glasses {
+    let (w, h, mut px) = wallpaper(g.w, g.h).unwrap_or_else(|_| {
+        let bgr = unsafe { GetSysColor(COLOR_BACKGROUND) };
+        (1, 1, vec![(bgr & 255) << 16 | bgr & 0xff00 | bgr >> 16 & 255])
+    });
+    let strip = &px[..(w * (h / 24).max(1)) as usize];
+    let light = strip.iter().map(|p| Color::rgb(p & 0xff_ffff).luma()).sum::<f32>() / strip.len() as f32;
+    Backdrop::soften(&mut px, w, h);
+    let make = |look: &dyn Fn(Color) -> Color| Backdrop::new(w, h, &px, (g.w, g.h), look);
+    let night = Color::rgb(0x1c1d22);
+    Glasses {
+        clear: make(&|c| {
+            let c = c.vivid(1.3);
+            if g.dark {
+                c.mix(Color::BLACK, 0.24)
+            } else {
+                c.mix(Color::WHITE, 0.2)
+            }
+        }),
+        dim: make(&|c| c.vivid(1.35).mix(Color::BLACK, if g.dark { 0.3 } else { 0.12 }).at_most(118.0)),
+        thick: make(&|c| {
+            let c = c.vivid(1.5);
+            if g.dark {
+                c.mix(night, 0.58).at_most(78.0)
+            } else {
+                c.mix(Color::WHITE, 0.7).at_least(200.0)
+            }
+        }),
+        light_top: light > 158.0,
     }
 }
 
@@ -302,8 +358,8 @@ fn wallpaper(sw: i32, sh: i32) -> Result<(i32, i32, Vec<u32>)> {
         let frame = file.GetFrame(0)?;
         let (mut iw, mut ih) = (0, 0);
         frame.GetSize(&mut iw, &mut ih)?;
-        let w = 160i32;
-        let h = (w * sh / sw.max(1)).clamp(1, 640);
+        let w = 320i32;
+        let h = (w * sh / sw.max(1)).clamp(1, 1280);
         let fit = (w as f32 / iw as f32).max(h as f32 / ih as f32);
         let bw = ((iw as f32 * fit).round() as i32).clamp(w, 4096);
         let bh = ((ih as f32 * fit).round() as i32).clamp(h, 4096);
@@ -411,25 +467,81 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<Entry>, want: &dyn Fn(&Path) -> bo
 // ---- battery, network, sound
 
 fn watch(rx: Receiver<Sound>, post: Post) {
-    let mut last = None;
+    let (mut last, mut detail, mut told) = (None, false, None);
     loop {
         let now = status();
         if last != Some(now) {
             last = Some(now);
             post.send(News::Status(now));
         }
-        match rx.recv_timeout(Duration::from_secs(2)) {
+        if detail {
+            let now = (media().unwrap_or_default(), brightness());
+            if told.as_ref() != Some(&now) {
+                told = Some(now.clone());
+                post.send(News::Detail(now.0, now.1));
+            }
+        }
+        // The panel is open: look more often, for the title of the next song.
+        match rx.recv_timeout(Duration::from_millis(if detail { 1000 } else { 2000 })) {
             Ok(first) => {
                 // A dragged slider sends many; only the end of the queue counts for `Set`.
                 let mut all: Vec<Sound> = std::iter::once(first).chain(rx.try_iter()).collect();
-                let last = all.iter().rposition(|s| matches!(s, Sound::Set(_))).unwrap_or(0);
-                all.drain(..last);
-                all.into_iter().for_each(|s| drop(apply(s)));
+                let last = all.iter().rposition(|s| matches!(s, Sound::Set(_) | Sound::Display(_)));
+                all.drain(..last.unwrap_or(0));
+                for s in all {
+                    if let Sound::Detail(on) = s {
+                        (detail, told) = (on, None);
+                    } else {
+                        let _ = apply(s);
+                    }
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+fn player() -> Result<Session> {
+    Manager::RequestAsync()?.join()?.GetCurrentSession()
+}
+
+fn media() -> Result<Media> {
+    let s = player()?;
+    let what = s.TryGetMediaPropertiesAsync()?.join()?;
+    Ok(Media {
+        there: true,
+        playing: s.GetPlaybackInfo()?.PlaybackStatus()? == PlaybackStatus::Playing,
+        title: what.Title()?.to_string(),
+        artist: what.Artist()?.to_string(),
+    })
+}
+
+/// Talk to the driver of a laptop's own screen. External screens have none.
+fn lcd(code: u32, send: &[u8], get: &mut [u8]) -> Result<u32> {
+    unsafe {
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        let h = CreateFileW(w!(r"\\.\LCD"), 0, share, None, OPEN_EXISTING, Default::default(), None)?;
+        let mut n = 0;
+        let done = DeviceIoControl(
+            h,
+            code,
+            (!send.is_empty()).then_some(send.as_ptr().cast()),
+            send.len() as u32,
+            (!get.is_empty()).then_some(get.as_mut_ptr().cast()),
+            get.len() as u32,
+            Some(&mut n),
+            None,
+        );
+        let _ = CloseHandle(h);
+        done.map(|_| n)
+    }
+}
+
+fn brightness() -> Option<u8> {
+    // Which supply it is for, then the level on mains and on battery.
+    let mut b = [0u8; 3];
+    (lcd(0x230498, &[], &mut b).ok()? >= 3).then(|| if b[0] == 2 { b[2] } else { b[1] }.min(100))
 }
 
 fn output() -> Result<IAudioEndpointVolume> {
@@ -440,6 +552,21 @@ fn output() -> Result<IAudioEndpointVolume> {
 }
 
 fn apply(s: Sound) -> Result<()> {
+    match s {
+        // 3: for mains and battery alike. Never quite dark.
+        Sound::Display(v) => return lcd(0x23049C, &[3, v.clamp(5, 100), v.clamp(5, 100)], &mut []).map(drop),
+        Sound::Player(turn) => {
+            let p = player()?;
+            let done = match turn {
+                0 => p.TryTogglePlayPauseAsync()?,
+                1 => p.TrySkipNextAsync()?,
+                _ => p.TrySkipPreviousAsync()?,
+            };
+            return done.join().map(drop);
+        }
+        Sound::Detail(_) => return Ok(()),
+        _ => {}
+    }
     unsafe {
         let v = output()?;
         match s {
@@ -453,6 +580,7 @@ fn apply(s: Sound) -> Result<()> {
                 v.SetMute(false, std::ptr::null())
             }
             Sound::ToggleMute => v.SetMute(!v.GetMute()?.as_bool(), std::ptr::null()),
+            _ => Ok(()),
         }
     }
 }

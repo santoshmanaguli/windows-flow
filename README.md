@@ -7,19 +7,22 @@
 
 *Taraṅga* (तरङ्ग) is Sanskrit for *wave*: the shape the dock takes under the pointer.
 
-> **State: 0.2, early.** Developed and tested under Wine; reports from real Windows computers are welcome.
-> The pictures here come from Wine, with sample battery, Wi-Fi and volume values.
+> **State: 0.3, early.** Developed and tested under Wine; reports from real Windows computers are welcome.
+> The pictures here come from Wine, with sample values for battery, network, music, brightness and volume.
 
 ## What it does
 
-- **Dock.** Icons grow in a wave under the pointer, hop while a program starts, and show a dot while it runs. Click to
-  open, show or minimise. Middle click for a new window. Right click to pin, move, close or pick a window. Can hide by itself.
-  Icons of odd shapes get a plate, so that all look alike (*Uniform icons* turns that off).
-- **Menu bar.** Program in front, search, volume (scroll to change it), network, battery, date and time.
-- **Control centre.** Click volume, network or battery: a volume slider, dark mode, and switches for dock and taskbar.
-- **Search.** <kbd>Alt</kbd>+<kbd>Space</kbd> finds apps, files in Desktop, Documents and Downloads, works out sums
-  (`15% * 2400`), and passes the rest to your browser.
-- Follows your wallpaper, dark or light mode, display scaling, and the Windows setting for no animations.
+- **Dock.** Icons grow in a wave under the pointer, hop while a program starts, and have a dot while it runs. Click to
+  open, show or minimise. Middle click for a new window. Right click to pin, move or quit. Downloads and the Recycle Bin
+  sit at the end. Can hide by itself. Icons of odd shapes get a plate (*Uniform Icons* turns that off).
+- **Menu bar.** Words and symbols straight on the wallpaper, dark or light to suit it. Menus for the program in front:
+  hide, quit, minimise, zoom, left and right half, all its windows. With one menu open, slide to the next.
+- **Control centre.** Separate pieces of glass for Wi-Fi, Bluetooth, casting, what is playing, focus, dock and taskbar,
+  brightness, sound, dark mode, calculator, timer and screenshots.
+- **Search.** <kbd>Alt</kbd>+<kbd>Space</kbd> finds apps and files in Desktop, Documents and Downloads, works out sums
+  (`15% * 2400`), and passes the rest to your browser. Round buttons narrow it to apps or files, or open the clipboard.
+
+![Search](docs/search.png)
 
 ## Start
 
@@ -64,6 +67,7 @@ The program is `target\release\taranga.exe`.
 - One screen only: the main one.
 - With the taskbar hidden, the icons of the notification area are out of reach.
 - Glass shows the wallpaper, blurred. It does not show windows behind it.
+- The brightness slider appears only where the screen driver allows it: usually a laptop's own screen.
 - Programs' own menus stay in their windows; Windows has no way to move them to the top.
 - Ideas for later: dragging icons, overview of all windows, app grid.
 
@@ -75,7 +79,9 @@ contents, and keeps them in memory. Choosing "Search the web" opens Google in yo
 ## Licence
 
 [GPL-3.0-or-later](LICENSE): use it, change it, share it; versions you share must stay open source too.
-All dependencies are open source (MIT or Apache-2.0).
+All dependencies are open source (MIT or Apache-2.0). Text is set in
+[Inter](https://github.com/rsms/inter), under the [SIL Open Font License](crates/shell/font/OFL.txt).
 
 Inspired by [Smooth](https://github.com/fursonek/smooth), a more complete shell for Windows 11. Taranga shares no code
-with it. Not affiliated with Apple or Microsoft.
+with it. Layout and proportions follow macOS 27; all symbols and the logo are drawn for Taranga, and no Apple
+artwork or fonts are used. Not affiliated with Apple or Microsoft.

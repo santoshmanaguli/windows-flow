@@ -1,23 +1,51 @@
-//! Turns text into masks with the system's own font engine, and remembers them.
+//! Turns text into masks and remembers them. Latin text is set in Inter, which comes with
+//! the program; everything else is left to Windows, which knows all scripts.
 
 use crate::win::wide;
 use std::{collections::HashMap, rc::Rc};
-use taranga_paint::Mask;
+use taranga_paint::{Face, Mask};
 use windows::{
     core::w,
     Win32::{Foundation::SIZE, Graphics::Gdi::*},
 };
 
-#[derive(Default)]
 pub struct Text {
+    faces: [Option<Face>; 2],
     fonts: HashMap<(i32, bool), HFONT>,
     done: HashMap<(String, i32, bool, i32), Rc<Mask>>,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        let regular = Face::new(include_bytes!("../font/Inter-Regular.ttf"));
+        let bold = Face::new(include_bytes!("../font/Inter-SemiBold.ttf"));
+        Self { faces: [regular, bold], fonts: HashMap::new(), done: HashMap::new() }
+    }
+}
+
+/// The longest start of `s` that fits, with an ellipsis if something had to go.
+fn fit(s: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(s) <= max {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let cut = |n: usize| chars[..n].iter().collect::<String>().trim_end().to_string() + "\u{2026}";
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if width(&cut(mid)) <= max {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    cut(lo)
 }
 
 impl Text {
     /// A mask of `s` at `size` pixels, cut with "..." where it would pass `max` pixels.
     pub fn get(&mut self, s: &str, size: f32, bold: bool, max: f32) -> Rc<Mask> {
-        let key = (s.to_string(), size.round() as i32, bold, max.min(8000.0) as i32);
+        let key = (s.to_string(), (size * 4.0).round() as i32, bold, max.min(8000.0) as i32);
         if let Some(m) = self.done.get(&key) {
             return m.clone();
         }
@@ -25,7 +53,14 @@ impl Text {
         if self.done.len() > 300 {
             self.done.clear();
         }
-        let m = Rc::new(self.make(s, key.1, bold, key.3));
+        let m = match self.faces[bold as usize].as_ref().filter(|f| f.covers(s)) {
+            Some(face) => {
+                let text = fit(s, max.min(8000.0), |t| face.width(t, size));
+                face.draw(&text, size)
+            }
+            None => self.make(s, size.round() as i32, bold, key.3),
+        };
+        let m = Rc::new(m);
         self.done.insert(key, m.clone());
         m
     }
@@ -72,24 +107,8 @@ impl Text {
                 let _ = GetTextExtentPoint32W(dc, &t[..t.len() - 1], &mut size);
                 size
             };
-            let mut text = s.to_string();
-            let mut extent = measure(&text);
-            if extent.cx > max {
-                let chars: Vec<char> = s.chars().collect();
-                let cut =
-                    |n: usize| chars[..n].iter().collect::<String>().trim_end().to_string() + "\u{2026}";
-                let (mut lo, mut hi) = (0, chars.len());
-                while lo < hi {
-                    let mid = (lo + hi).div_ceil(2);
-                    if measure(&cut(mid)).cx <= max {
-                        lo = mid
-                    } else {
-                        hi = mid - 1
-                    }
-                }
-                text = cut(lo);
-                extent = measure(&text);
-            }
+            let text = fit(s, max as f32, |t| measure(t).cx as f32);
+            let extent = measure(&text);
             let (w, h) = (extent.cx + 2, extent.cy);
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {

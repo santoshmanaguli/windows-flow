@@ -6,8 +6,8 @@ fn main() {
     let (w, h) = (1700, 230);
     let mut px = vec![0u32; (w * h) as usize];
     let icon = Image::new(256, 256, (0..256 * 256).map(|i| 0xff000000 | i as u32).collect());
-    let wall = (0..240 * 135).map(|i| 0xff000000 | i as u32 * 7).collect();
-    let back = Backdrop::new(240, 135, wall, (1920, 1080), Color::BLACK.alpha(0.3), 1.4, true);
+    let wall: Vec<u32> = (0..240 * 135).map(|i| 0xff000000 | i as u32 * 7).collect();
+    let back = Backdrop::new(240, 135, &wall, (1920, 1080), |c| c.at_most(120.0));
     let strip = back.strip(0, 800, w, h);
     let mut times: Vec<f32> = (0..300)
         .map(|_| {

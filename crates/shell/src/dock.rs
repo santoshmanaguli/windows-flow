@@ -2,7 +2,7 @@
 
 use crate::{
     apps::{self, Running},
-    cx::{Act, Cx},
+    cx::{Act, Cx, Material, PLATE_GAP},
     menu::{At, List},
     taskbar::Edge,
     win::{from_wide, Surface},
@@ -31,6 +31,7 @@ enum Kind {
     App,
     Line,
     Bin,
+    Downloads,
 }
 
 struct Item {
@@ -51,6 +52,7 @@ impl Item {
         let (key, name) = match kind {
             Kind::App => (apps::resolve(&target).to_lowercase(), cx.names.get(&target)),
             Kind::Bin => ("bin".into(), "Recycle Bin".into()),
+            Kind::Downloads => ("downloads".into(), "Downloads".into()),
             Kind::Line => ("line".into(), String::new()),
         };
         Self {
@@ -81,6 +83,8 @@ pub struct Dock {
     /// Seconds the pointer has been away, for auto-hide.
     away: f32,
     strip: Vec<u32>,
+    /// The glass at rest is light.
+    light: bool,
     pos: (i32, i32),
     /// Icon size at rest, in real pixels.
     icon: f32,
@@ -108,6 +112,7 @@ impl Dock {
             active: None,
             away: 0.0,
             strip: Vec::new(),
+            light: false,
             pos: (0, 0),
             icon: 48.0,
             floor: 0,
@@ -122,7 +127,10 @@ impl Dock {
     }
 
     fn pad(&self, cx: &Cx) -> f32 {
-        9.0 * cx.scale
+        // On macOS the glass is 1.63 times as high as the icons on it.
+        let _ = cx;
+        let plate = self.icon * (1.0 - 2.0 * PLATE_GAP);
+        (plate * 1.63 - self.icon) / 2.0
     }
     fn slot(&self) -> f32 {
         self.icon * 1.16
@@ -174,6 +182,7 @@ impl Dock {
             items.push(item);
         }
         items.push(take(cx, Kind::Line, "", "line"));
+        items.push(take(cx, Kind::Downloads, apps::DOWNLOADS, "downloads"));
         items.push(take(cx, Kind::Bin, apps::RECYCLE_BIN, "bin"));
         for i in &mut items {
             i.presence.target = 1.0;
@@ -187,7 +196,7 @@ impl Dock {
                 i.presence.target = 0.0;
                 i.windows.clear();
                 i.waiting = None;
-                let at = items.len().saturating_sub(2);
+                let at = items.len().saturating_sub(3);
                 items.insert(at, i);
             }
         }
@@ -243,8 +252,11 @@ impl Dock {
     }
 
     pub fn reglass(&mut self, cx: &Cx) {
-        let (x, y) = (self.pos.0 - cx.screen.left, self.pos.1 - cx.screen.top);
-        self.strip = cx.back.strip(x, y, self.surf.w, self.surf.h);
+        self.strip = cx.strip(Material::Clear, self.pos, self.surf.w, self.surf.h);
+        // The foot of the window is where the glass is.
+        let low = &self.strip[self.strip.len() / 3 * 2..];
+        let sum: f32 = low.iter().step_by(97).map(|p| Color::rgb(p & 0xff_ffff).luma()).sum();
+        self.light = sum / low.len().div_ceil(97).max(1) as f32 > 105.0;
         self.dirty = true;
     }
 
@@ -325,10 +337,11 @@ impl Dock {
         let left = self.slots.first().map_or(w / 2.0, |s| s.left);
         let right = self.slots.last().map_or(w / 2.0, |s| s.right);
         let glass = Rect::new(left - pad, h - margin - glass_h + down, right - left + 2.0 * pad, glass_h);
-        let round = (glass_h * 0.3).min(24.0 * f);
-        let ink = cx.ink();
-        let base = glass.y + pad + self.icon - 1.0 * f;
+        let round = glass_h * 0.35;
+        let base = glass.y + pad + self.icon;
 
+        // Dots are black on light glass and white on dark, whatever the theme.
+        let spot = if self.light { Color::rgb(0x101012) } else { Color::WHITE };
         let slot = self.slot();
         let mut c = self.surf.canvas();
         c.clear();
@@ -339,7 +352,7 @@ impl Dock {
             self.dirty = false;
             return;
         }
-        cx.plate(&mut c, glass, round, &self.strip, 17.0 * f);
+        cx.plate(&mut c, glass, round, &self.strip, Material::Clear, 14.0 * f);
 
         let mut label = None;
         for (i, s) in self.items.iter().zip(&self.slots) {
@@ -348,13 +361,10 @@ impl Dock {
                 continue;
             }
             if i.kind == Kind::Line {
-                let r = Rect::new(
-                    s.center() - 0.5 * f,
-                    glass.y + pad + 2.0 * f,
-                    1.0f32.max(f),
-                    self.icon - 4.0 * f,
-                );
-                c.rrect(r, 0.0, ink.alpha(0.22 * show));
+                let tall = glass_h * 0.74;
+                let r =
+                    Rect::new(s.center() - 0.5 * f, glass.y + (glass_h - tall) / 2.0, 1.0f32.max(f), tall);
+                c.rrect(r, 0.0, spot.alpha(0.28 * show));
                 continue;
             }
             let size = self.icon * s.width() / slot;
@@ -364,10 +374,8 @@ impl Dock {
             c.rrect(Rect::new(s.left, r.y, s.width(), base - r.y), 0.0, Color::BLACK.alpha(0.005));
             cx.draw_icon(&mut c, &i.target, &i.name, r, show);
             if !i.windows.is_empty() {
-                let on = self.active.is_some_and(|a| i.windows.contains(&a));
-                let (dw, dh) = (if on { 11.0 * f } else { 4.0 * f }, 3.6 * f);
-                let dot = Rect::new(s.center() - dw / 2.0, glass.bottom() - 6.2 * f, dw, dh);
-                c.rrect(dot, dh / 2.0, ink.alpha(if on { 0.95 } else { 0.6 } * show));
+                let y = glass.bottom() - glass_h * 0.076;
+                c.circle((s.center(), y), 1.9 * f, spot.alpha(0.88 * show));
             }
             if i.name == self.label_text && label.is_none() {
                 label = Some((s.center(), r.y));
@@ -376,18 +384,18 @@ impl Dock {
         if let (Some((x, y)), true) = (label, self.label.value > 0.01) {
             let k = self.label.value.clamp(0.0, 1.0);
             let m = cx.text.get(&self.label_text, 13.0 * f, false, 320.0 * f);
-            let (bw, bh) = (m.w as f32 + 22.0 * f, 27.0 * f);
+            let (bw, bh) = (m.w as f32 + 24.0 * f, 26.0 * f);
             let bx = (x - bw / 2.0).clamp(4.0, (w - bw - 4.0).max(4.0));
-            let b = Rect::new(bx, (y - bh - 9.0 * f + (1.0 - k) * 5.0 * f).max(1.0), bw, bh);
+            let b = Rect::new(bx, (y - bh - 8.0 * f).max(1.0), bw, bh);
             let (fill, text) = if cx.dark {
-                (Color::rgb(0x26282e), Color::WHITE)
+                (Color::rgb(0x2c2d33), Color::WHITE)
             } else {
-                (Color::rgb(0xfcfcfd), Color::rgb(0x1b1c20))
+                (Color::rgb(0xf4f4f7), Color::rgb(0x1b1c20))
             };
-            c.shadow(b, 9.0 * f, 8.0 * f, 2.0 * f, Color::BLACK.alpha(0.28 * k));
-            c.rrect(b, 9.0 * f, fill.alpha(0.97 * k));
-            c.outline(b, 9.0 * f, 1.0, Color::WHITE.alpha(0.12 * k));
-            c.mask(&m, b.x + 11.0 * f, b.y + (bh - m.h as f32) / 2.0, text.alpha(k));
+            c.shadow(b, bh / 2.0, 9.0 * f, 2.0 * f, Color::BLACK.alpha(0.24 * k));
+            c.rrect(b, bh / 2.0, fill.alpha(0.96 * k));
+            c.outline(b, bh / 2.0, 1.0, Color::WHITE.alpha(if cx.dark { 0.16 } else { 0.7 } * k));
+            c.mask(&m, b.x + 12.0 * f, b.y + (bh - m.h as f32) / 2.0, text.alpha(k));
         }
         self.surf.present(self.pos.0, self.pos.1, 1.0);
         self.dirty = false;
@@ -435,6 +443,7 @@ impl Dock {
         match (i.kind, i.windows.as_slice()) {
             (Kind::Line, _) => {}
             (Kind::Bin, _) => apps::open("shell:RecycleBinFolder"),
+            (Kind::Downloads, _) => apps::open(apps::DOWNLOADS),
             (Kind::App, []) => {
                 if i.waiting.is_none() {
                     i.waiting = Some(0.0);
@@ -478,19 +487,22 @@ impl Dock {
         let Some(n) = item else {
             let c = &cx.cfg;
             let list = List::default()
-                .add(Act::AutoHide as usize, "Hide automatically", c.auto_hide)
-                .add(Act::Magnify as usize, "Magnify icons", c.magnify > 1.0)
-                .add(Act::Plates as usize, "Uniform icons", c.icon_plates)
-                .add(Act::HideTaskbar as usize, "Hide the Windows taskbar", c.hide_taskbar)
+                .add(Act::AutoHide as usize, "Hide Automatically", c.auto_hide)
+                .add(Act::Magnify as usize, "Magnification", c.magnify > 1.0)
+                .add(Act::Plates as usize, "Uniform Icons", c.icon_plates)
+                .add(Act::HideTaskbar as usize, "Hide Windows Taskbar", c.hide_taskbar)
                 .line()
-                .add(Act::EditSettings as usize, "Edit settings file", false)
+                .add(Act::EditSettings as usize, "Taranga Settings File\u{2026}", false)
                 .add(Act::Quit as usize, "Quit Taranga", false);
             return (list, at);
         };
         let i = &self.items[n];
         if i.kind == Kind::Bin {
-            let list = List::default().add(101, "Open", false).add(102, "Empty Recycle Bin", false).danger();
+            let list = List::default().add(101, "Open", false).add(102, "Empty Recycle Bin", false);
             return (list, at);
+        }
+        if i.kind == Kind::Downloads {
+            return (List::default().add(108, "Open", false), at);
         }
         let mut list = List::default();
         for (k, h) in i.windows.iter().take(12).enumerate() {
@@ -498,20 +510,19 @@ impl Dock {
             let len = unsafe { GetWindowTextW(*h, &mut title) };
             list = list.add(200 + k, &from_wide(&title[..len.max(0) as usize]), self.active == Some(*h));
         }
-        list = list.line().add(103, if i.windows.is_empty() { "Open" } else { "New window" }, false).add(
+        list = list.line().add(103, if i.windows.is_empty() { "Open" } else { "New Window" }, false).add(
             104,
-            "Keep in dock",
+            "Keep in Dock",
             i.pinned,
         );
         if i.pinned && n > 0 {
-            list = list.add(106, "Move left", false);
+            list = list.add(106, "Move Left", false);
         }
         if i.pinned && self.items.get(n + 1).is_some_and(|i| i.pinned) {
-            list = list.add(107, "Move right", false);
+            list = list.add(107, "Move Right", false);
         }
         if !i.windows.is_empty() {
-            let all = if i.windows.len() > 1 { "Close all windows" } else { "Close window" };
-            list = list.line().add(105, all, false).danger();
+            list = list.line().add(105, "Quit", false);
         }
         self.asked = Some((i.target.clone(), i.windows.clone(), i.pinned));
         (list, at)
@@ -521,6 +532,7 @@ impl Dock {
     pub fn picked(&mut self, cx: &mut Cx, id: usize) {
         match id {
             101 => return apps::open("shell:RecycleBinFolder"),
+            108 => return apps::open(apps::DOWNLOADS),
             // Windows asks for confirmation itself.
             102 => {
                 std::thread::spawn(|| unsafe {

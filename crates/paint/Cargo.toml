@@ -4,3 +4,6 @@ description = "A small software painter: glass, shadows, icons and text masks."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+ab_glyph = "0.2"

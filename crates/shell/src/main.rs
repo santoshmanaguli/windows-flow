@@ -13,6 +13,8 @@ mod dock;
 #[cfg(windows)]
 mod finder;
 #[cfg(windows)]
+mod glyph;
+#[cfg(windows)]
 mod menu;
 #[cfg(windows)]
 mod panel;

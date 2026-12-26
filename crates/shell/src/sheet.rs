@@ -1,10 +1,13 @@
 //! A sheet of glass that opens over everything, takes the keyboard, and closes when the
 //! person clicks elsewhere. The menus and the control centre are written on it.
 
-use crate::{cx::Cx, win::Surface};
+use crate::{
+    cx::{Cx, Material},
+    win::Surface,
+};
 use std::time::Instant;
 use taranga_core::motion::Spring;
-use taranga_paint::Rect;
+use taranga_paint::{Canvas, Rect};
 use windows::{
     core::{Result, PCWSTR},
     Win32::UI::{Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::SetForegroundWindow},
@@ -18,6 +21,7 @@ pub struct Sheet {
     pub open: bool,
     opened: Instant,
     show: Spring,
+    material: Material,
     strip: Vec<u32>,
     pos: (i32, i32),
     /// Comes up from the dock instead of down from the bar.
@@ -26,12 +30,13 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    pub fn new(title: PCWSTR) -> Result<Self> {
+    pub fn new(title: PCWSTR, material: Material) -> Result<Self> {
         Ok(Self {
             surf: Surface::new(title, true)?,
             open: false,
             opened: Instant::now(),
-            show: Spring::new(0.0, 0.18, 1.0),
+            show: Spring::new(0.0, 0.16, 1.0),
+            material,
             strip: Vec::new(),
             pos: (0, 0),
             upward: false,
@@ -59,10 +64,16 @@ impl Sheet {
         self.dirty = true;
     }
 
+    /// Change the size and keep the top left corner.
+    pub fn resize(&mut self, cx: &Cx, w: f32, h: f32) {
+        let edge = (EDGE * cx.scale) as i32;
+        self.surf.resize(w.ceil() as i32 + 2 * edge, h.ceil() as i32 + 2 * edge);
+        self.reglass(cx);
+    }
+
     /// The wallpaper or the theme changed, or we moved.
     pub fn reglass(&mut self, cx: &Cx) {
-        let (x, y) = (self.pos.0 - cx.screen.left, self.pos.1 - cx.screen.top);
-        self.strip = cx.back.strip(x, y, self.surf.w, self.surf.h);
+        self.strip = cx.strip(self.material, self.pos, self.surf.w, self.surf.h);
         self.dirty = true;
     }
 
@@ -113,20 +124,23 @@ impl Sheet {
         Rect::new(edge, edge, w - 2.0 * edge, h - 2.0 * edge)
     }
 
-    /// Clear, lay down the glass, and let `draw` write on it.
+    /// Clear, lay down one sheet with corners of `round` if asked, and let `draw` go on. It
+    /// gets the strip for more pieces of glass, and the area inside the shadow.
     pub fn paint(
         &mut self,
         cx: &mut Cx,
-        round: f32,
-        draw: impl FnOnce(&mut taranga_paint::Canvas, &mut Cx, Rect),
+        round: Option<f32>,
+        draw: impl FnOnce(&mut Canvas, &mut Cx, &[u32], Rect),
     ) {
         let r = self.glass(cx);
         let mut c = self.surf.canvas();
         c.clear();
-        cx.plate(&mut c, r, round, &self.strip, 22.0 * cx.scale);
-        draw(&mut c, cx, r);
+        if let Some(round) = round {
+            cx.plate(&mut c, r, round, &self.strip, self.material, 24.0 * cx.scale);
+        }
+        draw(&mut c, cx, &self.strip, r);
         let k = self.show.value.clamp(0.0, 1.0);
-        let slide = ((1.0 - k) * 8.0 * cx.scale) as i32 * if self.upward { 1 } else { -1 };
+        let slide = ((1.0 - k) * 6.0 * cx.scale) as i32 * if self.upward { 1 } else { -1 };
         self.surf.present(self.pos.0, self.pos.1 + slide, k);
         self.dirty = false;
     }

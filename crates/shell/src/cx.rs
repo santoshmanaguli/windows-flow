@@ -3,7 +3,7 @@
 use crate::{
     apps::Names,
     text::Text,
-    worker::{Glass, Workers},
+    worker::{Glass, Glasses, Workers},
 };
 use std::{collections::HashMap, rc::Rc};
 use taranga_core::config::Config;
@@ -23,48 +23,75 @@ use windows::{
 #[repr(usize)]
 pub enum Act {
     Search = 1,
-    /// Open the menu behind the wave.
+    /// Open the menu of the part of the bar that was clicked.
     Menu,
-    /// Open the control centre.
     Controls,
-    /// Switch Windows between light and dark.
-    Dark,
-    Plates,
+    About,
+    SystemSettings,
+    EditSettings,
+    BatterySettings,
     AutoHide,
     Magnify,
+    Plates,
     HideTaskbar,
     Clock24,
     Login,
-    EditSettings,
-    Lock,
+    Dark,
     Sleep,
     Restart,
     ShutDown,
+    Lock,
     Quit,
+    HideApp,
+    HideOthers,
+    QuitApp,
+    Minimize,
+    Zoom,
+    LeftHalf,
+    RightHalf,
 }
 
 impl Act {
-    pub const ALL: [Act; 16] = [
-        Act::Search,
-        Act::Menu,
-        Act::Controls,
-        Act::Dark,
-        Act::Plates,
-        Act::AutoHide,
-        Act::Magnify,
-        Act::HideTaskbar,
-        Act::Clock24,
-        Act::Login,
-        Act::EditSettings,
-        Act::Lock,
-        Act::Sleep,
-        Act::Restart,
-        Act::ShutDown,
-        Act::Quit,
-    ];
     pub fn from_id(id: usize) -> Option<Act> {
-        Act::ALL.into_iter().find(|a| *a as usize == id)
+        use Act::*;
+        const ALL: [Act; 26] = [
+            Search,
+            Menu,
+            Controls,
+            About,
+            SystemSettings,
+            EditSettings,
+            BatterySettings,
+            AutoHide,
+            Magnify,
+            Plates,
+            HideTaskbar,
+            Clock24,
+            Login,
+            Dark,
+            Sleep,
+            Restart,
+            ShutDown,
+            Lock,
+            Quit,
+            HideApp,
+            HideOthers,
+            QuitApp,
+            Minimize,
+            Zoom,
+            LeftHalf,
+            RightHalf,
+        ];
+        ALL.into_iter().find(|a| *a as usize == id)
     }
+}
+
+/// Kinds of glass; see [`crate::worker::Glasses`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Material {
+    Clear,
+    Dim,
+    Thick,
 }
 
 /// Empty border around an icon plate, as a share of the icon.
@@ -78,7 +105,7 @@ pub struct Cx {
     /// Windows is set to show no animations.
     pub calm: bool,
     pub text: Text,
-    pub back: Backdrop,
+    pub glass: Box<Glasses>,
     pub names: Names,
     pub workers: Workers,
     icons: HashMap<String, Option<Rc<Image>>>,
@@ -93,7 +120,12 @@ impl Cx {
             dark: true,
             calm: false,
             text: Text::default(),
-            back: Backdrop::plain(Color::rgb(0x24262c)),
+            glass: Box::new(Glasses {
+                clear: Backdrop::plain(Color::rgb(0x34363c)),
+                dim: Backdrop::plain(Color::rgb(0x24262c)),
+                thick: Backdrop::plain(Color::rgb(0x24262c)),
+                light_top: false,
+            }),
             names: Names::default(),
             workers,
             icons: HashMap::new(),
@@ -155,17 +187,31 @@ impl Cx {
             Color::rgb(0x1b1c20)
         }
     }
-    /// A sheet of glass: shadow, blurred wallpaper, a sheen from above, a bright edge
-    /// that catches the light at the top, and a dark hairline that sets it off.
-    pub fn plate(&self, c: &mut Canvas, r: Rect, round: f32, strip: &[u32], shadow: f32) {
-        let f = self.scale;
-        let line = 1.0f32.max(0.8 * f);
-        c.shadow(r, round, shadow, shadow * 0.32, Color::BLACK.alpha(if self.dark { 0.42 } else { 0.24 }));
-        c.outline(r.grow(line), round + line, line, Color::BLACK.alpha(if self.dark { 0.38 } else { 0.13 }));
+    /// The wallpaper through `m` under a window at `pos`, for [`Cx::plate`].
+    pub fn strip(&self, m: Material, pos: (i32, i32), w: i32, h: i32) -> Vec<u32> {
+        let back = match m {
+            Material::Clear => &self.glass.clear,
+            Material::Dim => &self.glass.dim,
+            Material::Thick => &self.glass.thick,
+        };
+        back.strip(pos.0 - self.screen.left, pos.1 - self.screen.top, w, h)
+    }
+
+    /// A piece of glass: a soft shadow and a thin edge that catches the light.
+    pub fn plate(&self, c: &mut Canvas, r: Rect, round: f32, strip: &[u32], m: Material, shadow: f32) {
+        let line = 1.0f32.max(0.9 * self.scale);
+        let (cast, top, bottom) = match (m, self.dark) {
+            (Material::Clear, _) => (0.16, 0.62, 0.40),
+            (Material::Dim, _) => (0.20, 0.40, 0.22),
+            (Material::Thick, true) => (0.42, 0.26, 0.12),
+            (Material::Thick, false) => (0.24, 0.85, 0.55),
+        };
+        c.shadow(r, round, shadow, shadow * 0.3, Color::BLACK.alpha(cast));
+        if m == Material::Thick {
+            let edge = Color::BLACK.alpha(if self.dark { 0.45 } else { 0.12 });
+            c.outline(r.grow(line), round + line, line, edge);
+        }
         c.glass(r, round, strip);
-        let sheen = if self.dark { 0.10 } else { 0.30 };
-        c.gradient(r, round, Color::WHITE.alpha(sheen), Color::WHITE.alpha(0.0));
-        let (top, bottom) = if self.dark { (0.42, 0.10) } else { (0.95, 0.35) };
         c.rim(r, round, line, Color::WHITE.alpha(top), Color::WHITE.alpha(bottom));
     }
 
@@ -199,7 +245,7 @@ impl Cx {
         let tones = [0x5b7fd6, 0x4c9f8a, 0xc0785a, 0x9a6fc4, 0xb8577f, 0x6f8a4a];
         let tone = Color::rgb(tones[hue as usize % tones.len()]);
         let t = r.grow(-r.w * PLATE_GAP);
-        c.gradient(t, t.w * 0.23, tone.mix(Color::WHITE, 0.18).alpha(opacity), tone.alpha(opacity));
+        c.gradient(t, t.w * 0.27, tone.mix(Color::WHITE, 0.18).alpha(opacity), tone.alpha(opacity));
         let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
         let m = self.text.get(&letter, r.h * 0.5, true, r.w);
         let (x, y) = (r.x + (r.w - m.w as f32) / 2.0, r.y + (r.h - m.h as f32) / 2.0);

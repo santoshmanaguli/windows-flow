@@ -2,14 +2,16 @@
 
 use crate::{
     apps,
-    cx::Cx,
+    cx::{Cx, Material},
+    glyph,
+    menu::ACCENT,
     store,
     win::{from_wide, wide, Surface},
     worker::Entry,
 };
 use std::{collections::HashMap, time::Instant};
 use taranga_core::{calc, motion::Spring, search};
-use taranga_paint::{Color, Rect};
+use taranga_paint::Rect;
 use windows::{
     core::{w, Result},
     Win32::{
@@ -21,11 +23,21 @@ use windows::{
 
 pub const CARET: usize = 11;
 const WIDTH: f32 = 640.0;
-const FIELD: f32 = 58.0;
-const ROW: f32 = 46.0;
+const FIELD: f32 = 52.0;
+const ROW: f32 = 44.0;
+/// Space between the field and the round buttons next to it.
+const GAP: f32 = 11.0;
 const EDGE: f32 = 40.0;
 const MOST: usize = 9;
 const USAGE: &str = "usage.txt";
+
+/// What to look through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Only {
+    All,
+    Apps,
+    Files,
+}
 
 enum Do {
     Open(String),
@@ -50,6 +62,11 @@ pub struct Finder {
     query: String,
     rows: Vec<Row>,
     chosen: usize,
+    only: Only,
+    /// The round button under the pointer.
+    near: Option<usize>,
+    /// 0 is the field with its buttons, 1 is the full width with a list.
+    grown: Spring,
     caret: bool,
     show: Spring,
     height: Spring,
@@ -77,6 +94,9 @@ impl Finder {
             query: String::new(),
             rows: Vec::new(),
             chosen: 0,
+            only: Only::All,
+            near: None,
+            grown: Spring::new(0.0, 0.2, 1.0),
             caret: true,
             show: Spring::new(0.0, 0.2, 1.0),
             height: Spring::new(0.0, 0.26, 0.95),
@@ -108,7 +128,10 @@ impl Finder {
         self.open = true;
         self.opened = Instant::now();
         self.query.clear();
+        self.only = Only::All;
+        self.near = None;
         self.find();
+        self.grown.snap(0.0);
         self.height.snap(self.height.target);
         self.show.target = 1.0;
         self.caret = true;
@@ -116,9 +139,9 @@ impl Finder {
         let w = ((WIDTH + 2.0 * EDGE) * f) as i32;
         let h = ((FIELD + ROW * MOST as f32 + 16.0 + 2.0 * EDGE) * f) as i32;
         self.surf.resize(w, h);
-        let (x, y) = ((cx.width() - w) / 2, cx.height() / 5 - (EDGE * f) as i32);
+        let (x, y) = ((cx.width() - w) / 2, cx.height() * 2 / 9 - (EDGE * f) as i32);
         self.pos = (cx.screen.left + x, cx.screen.top + y.max(0));
-        self.strip = cx.back.strip(x, y.max(0), w, h);
+        self.strip = cx.strip(Material::Thick, self.pos, w, h);
         self.paint(cx);
         self.surf.show(true);
         self.take_keyboard();
@@ -169,11 +192,21 @@ impl Finder {
         }
         let used = |t: &str| (self.used.get(t).copied().unwrap_or(0) * 12).min(150) as i32;
         let mut hits: Vec<(i32, &Entry, &str)> = Vec::new();
-        for (list, kind, less, most) in [(&self.apps, "App", 0, 6), (&self.files, "", 40, 6)] {
+        for (list, kind, less, most) in [(&self.apps, "Application", 0, 6), (&self.files, "", 40, 6)] {
+            let apps = !kind.is_empty();
+            if self.only == if apps { Only::Files } else { Only::Apps } {
+                continue;
+            }
             let names = list.iter().map(|e| e.name.as_str());
             for (i, s) in search::rank(&q, names, |i| used(&list[i].target), most) {
                 hits.push((s - less, &list[i], kind));
             }
+        }
+        // Only apps, nothing typed: the ones used most, then the rest by name.
+        if q.is_empty() && self.only == Only::Apps {
+            let mut all: Vec<&Entry> = self.apps.iter().collect();
+            all.sort_by_key(|e| std::cmp::Reverse(self.used.get(&e.target).copied().unwrap_or(0)));
+            hits.extend(all.into_iter().take(MOST - 1).map(|e| (0, e, "Application")));
         }
         hits.sort_by_key(|h| -h.0);
         let room = MOST - 1 - self.rows.len();
@@ -194,6 +227,8 @@ impl Finder {
         }
         self.chosen = self.chosen.min(self.rows.len().saturating_sub(1));
         self.height.target = self.rows.len() as f32;
+        let wide = !self.query.is_empty() || self.only != Only::All;
+        self.grown.target = wide as u8 as f32;
         self.mark.target = self.chosen as f32;
         self.dirty = true;
     }
@@ -229,7 +264,9 @@ impl Finder {
                 self.typed();
             }
             VK_BACK => {
-                self.query.pop();
+                if self.query.pop().is_none() {
+                    self.only = Only::All;
+                }
                 self.typed();
             }
             VK_V if ctrl => {
@@ -253,20 +290,50 @@ impl Finder {
     }
 
     fn row_at(&self, cx: &Cx, x: i32, y: i32) -> Option<usize> {
-        let (x, y) = (x as f32 / cx.scale - EDGE, y as f32 / cx.scale - EDGE - FIELD - 6.0);
+        let (x, y) = (x as f32 / cx.scale - EDGE, y as f32 / cx.scale - EDGE - FIELD - 7.0);
         let inside = (0.0..WIDTH).contains(&x) && y >= 0.0;
         inside.then_some((y / ROW) as usize).filter(|i| *i < self.rows.len())
+    }
+
+    /// The round buttons, left to right.
+    fn buttons(f: f32) -> [Rect; 3] {
+        let first = EDGE + WIDTH - 3.0 * FIELD - 2.0 * GAP;
+        std::array::from_fn(|i| {
+            Rect::new((first + i as f32 * (FIELD + GAP)) * f, EDGE * f, FIELD * f, FIELD * f)
+        })
+    }
+
+    fn button_at(&self, cx: &Cx, x: i32, y: i32) -> Option<usize> {
+        let there = self.grown.target < 0.5;
+        Self::buttons(cx.scale).iter().position(|r| there && r.contains(x as f32, y as f32))
     }
 
     pub fn moved(&mut self, cx: &Cx, x: i32, y: i32) {
         if let Some(i) = self.row_at(cx, x, y).filter(|i| *i != self.chosen) {
             self.choose(i);
         }
+        let near = self.button_at(cx, x, y);
+        if near != self.near {
+            self.near = near;
+            self.dirty = true;
+        }
     }
 
     pub fn click(&mut self, cx: &Cx, x: i32, y: i32) {
-        if let Some(i) = self.row_at(cx, x, y) {
-            self.go(i);
+        match self.button_at(cx, x, y) {
+            Some(2) => {
+                self.close();
+                clipboard_history();
+            }
+            Some(i) => {
+                self.only = if i == 0 { Only::Apps } else { Only::Files };
+                self.typed();
+            }
+            None => {
+                if let Some(i) = self.row_at(cx, x, y) {
+                    self.go(i);
+                }
+            }
         }
     }
 
@@ -298,12 +365,12 @@ impl Finder {
 
     pub fn step(&mut self, dt: f32, cx: &Cx) -> bool {
         if cx.calm {
-            for s in [&mut self.show, &mut self.height, &mut self.mark] {
+            for s in [&mut self.show, &mut self.height, &mut self.mark, &mut self.grown] {
                 s.snap(s.target);
             }
         }
         let mut busy = false;
-        for s in [&mut self.show, &mut self.height, &mut self.mark] {
+        for s in [&mut self.show, &mut self.height, &mut self.mark, &mut self.grown] {
             busy |= s.step(dt);
         }
         if !self.open && !busy && self.surf.visible {
@@ -317,28 +384,52 @@ impl Finder {
     pub fn paint(&mut self, cx: &mut Cx) {
         let f = cx.scale;
         let show = self.show.value.clamp(0.0, 1.0);
+        let grown = self.grown.value.clamp(0.0, 1.0);
         let rows = self.height.value.max(0.0);
-        let list = if rows > 0.01 { rows * ROW + 12.0 * rows.min(1.0) } else { 0.0 };
-        let r = Rect::new(EDGE * f, EDGE * f, WIDTH * f, (FIELD + list) * f);
+        let list = if rows > 0.01 { rows * ROW + 14.0 * rows.min(1.0) } else { 0.0 };
+        let buttons = Self::buttons(f);
+        let narrow = buttons[0].x - (EDGE + GAP) * f;
+        let wide = narrow + (WIDTH * f - narrow) * grown;
+        let r = Rect::new(EDGE * f, EDGE * f, wide, (FIELD + list) * f);
         let ink = cx.ink();
-        let round = 20.0 * f;
+        let round = FIELD * f / 2.0;
         let mut c = self.surf.canvas();
         c.clear();
-        cx.plate(&mut c, r, round, &self.strip, 28.0 * f);
+        // The buttons slide under the field as it grows over them.
+        if grown < 0.98 {
+            for (i, b) in buttons.iter().enumerate() {
+                let b = Rect { x: b.x - 24.0 * f * grown, ..*b };
+                cx.plate(&mut c, b, round, &self.strip, Material::Thick, 18.0 * f);
+                if self.near == Some(i) {
+                    c.rrect(b, round, ink.alpha(0.09));
+                }
+                let (o, g) = ((b.x + b.w / 2.0, b.y + b.h / 2.0), f * 1.1);
+                let tone = ink.alpha(0.78 * (1.0 - grown));
+                match i {
+                    0 => glyph::apps(&mut c, o, g, tone),
+                    1 => glyph::folder(&mut c, o, g, tone),
+                    _ => glyph::sheets(&mut c, o, g, tone),
+                }
+            }
+        }
+        cx.plate(&mut c, r, round, &self.strip, Material::Thick, 26.0 * f);
 
         let mid = r.y + FIELD * f / 2.0;
-        let o = (r.x + 28.0 * f, mid);
-        c.arc((o.0 - 2.0 * f, o.1 - 2.0 * f), 6.6 * f, 2.0 * f, 0.0, std::f32::consts::PI, ink.alpha(0.6));
-        c.line((o.0 + 3.2 * f, o.1 + 3.2 * f), (o.0 + 7.6 * f, o.1 + 7.6 * f), 2.2 * f, ink.alpha(0.6));
-        let left = r.x + 52.0 * f;
-        let size = 21.0 * f;
+        glyph::lens(&mut c, (r.x + 29.0 * f, mid), f * 1.5, ink.alpha(0.6));
+        let left = r.x + 54.0 * f;
+        let size = 22.0 * f;
         let mut end = left;
         if self.query.is_empty() {
-            let m = cx.text.get("Search apps, files and sums", size, false, r.w - 80.0 * f);
-            c.mask(&m, left, mid - m.h as f32 / 2.0, ink.alpha(0.38));
+            let ask = match self.only {
+                Only::All => "Search",
+                Only::Apps => "Search Applications",
+                Only::Files => "Search Files",
+            };
+            let m = cx.text.get(ask, size, false, r.w - 80.0 * f);
+            c.mask(&m, left, mid - m.h as f32 / 2.0, ink.alpha(0.36));
         } else {
             // Keep the end in sight: that is where people type.
-            let room = r.w - 80.0 * f;
+            let room = WIDTH * f - 90.0 * f;
             let chars: Vec<char> = self.query.chars().collect();
             let mut from = chars.len().saturating_sub(70);
             let m = loop {
@@ -353,56 +444,72 @@ impl Finder {
             end += m.w as f32;
         }
         if self.caret && self.open {
-            c.rrect(Rect::new(end + f, mid - 12.0 * f, 2.0 * f, 24.0 * f), f, Color::rgb(0x4a90f0));
+            c.rrect(Rect::new(end - f, mid - 13.0 * f, 2.0 * f, 26.0 * f), f, ACCENT);
         }
 
         if rows > 0.01 {
-            c.rrect(Rect::new(r.x, r.y + FIELD * f, r.w, 1.0), 0.0, ink.alpha(0.1));
+            let line = Rect::new(r.x + 18.0 * f, r.y + FIELD * f, r.w - 36.0 * f, 1.0);
+            c.rrect(line, 0.0, ink.alpha(0.12 * rows.min(1.0)));
         }
-        let top = r.y + (FIELD + 6.0) * f;
-        let visible = r.bottom() - 4.0 * f;
+        let top = r.y + (FIELD + 7.0) * f;
+        let visible = r.bottom() - 7.0 * f;
         if !self.rows.is_empty() {
             let y = top + self.mark.value * ROW * f;
             if y + ROW * f <= visible + 6.0 * f {
-                c.rrect(
-                    Rect::new(r.x + 8.0 * f, y + f, r.w - 16.0 * f, (ROW - 2.0) * f),
-                    10.0 * f,
-                    ink.alpha(0.12),
-                );
+                let m = Rect::new(r.x + 9.0 * f, y, r.w - 18.0 * f, ROW * f);
+                c.rrect(m, 14.0 * f, ink.alpha(if cx.dark { 0.14 } else { 0.09 }));
             }
         }
         for (i, row) in self.rows.iter().enumerate() {
             let y = top + i as f32 * ROW * f;
             // Rows fade in as the panel reaches them.
-            let a = ((visible - y) / (ROW * f)).clamp(0.0, 1.0);
+            let a = ((visible - y) / (ROW * f)).clamp(0.0, 1.0) * grown;
             if a <= 0.05 {
                 break;
             }
-            let pic = Rect::new(r.x + 18.0 * f, y + 8.0 * f, 30.0 * f, 30.0 * f);
+            let line = y + ROW * f / 2.0;
+            let pic = Rect::new(r.x + 19.0 * f, line - 15.0 * f, 30.0 * f, 30.0 * f);
+            let o = (pic.x + pic.w / 2.0, line);
             match &row.act {
                 Do::Open(t) => cx.draw_icon(&mut c, t, &row.title, pic, a),
-                other => {
-                    let sum = matches!(other, Do::Copy(_));
-                    let tone = Color::rgb(if sum { 0xe08a3c } else { 0x4a7fe0 });
-                    c.rrect(pic.grow(-2.0 * f), 7.0 * f, tone.alpha(a));
-                    let m = cx.text.get(if sum { "=" } else { "?" }, 16.0 * f, true, 40.0 * f);
-                    c.mask(
-                        &m,
-                        pic.x + (pic.w - m.w as f32) / 2.0,
-                        pic.y + (pic.h - m.h as f32) / 2.0,
-                        Color::WHITE.alpha(a),
-                    );
+                Do::Web(_) => {
+                    c.circle(o, 13.0 * f, ink.alpha(0.12 * a));
+                    glyph::lens(&mut c, o, f, ink.alpha(0.8 * a));
+                }
+                Do::Copy(_) => {
+                    c.circle(o, 13.0 * f, ink.alpha(0.12 * a));
+                    for dy in [-2.4, 2.4] {
+                        let y = o.1 + dy * f;
+                        c.line((o.0 - 4.2 * f, y), (o.0 + 4.2 * f, y), 1.7 * f, ink.alpha(0.8 * a));
+                    }
                 }
             }
             let d = cx.text.get(&row.detail, 12.0 * f, false, 170.0 * f);
-            let t = cx.text.get(&row.title, 15.0 * f, false, r.w - 100.0 * f - d.w as f32);
-            let line = y + ROW * f / 2.0;
+            let t = cx.text.get(&row.title, 14.0 * f, false, WIDTH * f - 110.0 * f - d.w as f32);
             c.mask(&t, r.x + 60.0 * f, line - t.h as f32 / 2.0, ink.alpha(a));
-            c.mask(&d, r.right() - 22.0 * f - d.w as f32, line - d.h as f32 / 2.0, ink.alpha(0.5 * a));
+            c.mask(&d, r.right() - 24.0 * f - d.w as f32, line - d.h as f32 / 2.0, ink.alpha(0.5 * a));
         }
-        let drop = ((1.0 - show) * -10.0 * f) as i32;
+        let drop = ((1.0 - show) * -8.0 * f) as i32;
         self.surf.present(self.pos.0, self.pos.1 + drop, show);
         self.dirty = false;
+    }
+}
+
+/// Open the clipboard history of Windows, as Win+V does.
+fn clipboard_history() {
+    let key = |k: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: k,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                ..Default::default()
+            },
+        },
+    };
+    let keys = [key(VK_LWIN, false), key(VK_V, false), key(VK_V, true), key(VK_LWIN, true)];
+    unsafe {
+        SendInput(&keys, size_of::<INPUT>() as i32);
     }
 }
 

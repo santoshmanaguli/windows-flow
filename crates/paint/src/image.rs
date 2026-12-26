@@ -118,32 +118,22 @@ impl Backdrop {
         Self { level: Level { w: 1, h: 1, px: vec![c.premul() | 0xff00_0000] }, sx: 0.0, sy: 0.0 }
     }
 
-    /// `px` is a small opaque copy of what is on a `screen` of that many pixels.
-    pub fn new(
-        w: i32,
-        h: i32,
-        mut px: Vec<u32>,
-        screen: (i32, i32),
-        tint: Color,
-        vivid: f32,
-        dark: bool,
-    ) -> Self {
+    /// `px` is a small opaque copy of what is on a `screen` of that many pixels, blurred
+    /// with [`Backdrop::soften`]. `look` turns the wallpaper's colours into those of the glass.
+    pub fn new(w: i32, h: i32, px: &[u32], screen: (i32, i32), look: impl Fn(Color) -> Color) -> Self {
         assert!(w > 0 && h > 0 && px.len() == (w * h) as usize);
-        for _ in 0..3 {
-            blur(&mut px, w as usize, h as usize, 3);
-        }
-        for p in &mut px {
-            let c = Color::rgb(*p & 0xff_ffff);
-            let grey = c.luma();
-            let v = |v: u8| (grey + (v as f32 - grey) * vivid).clamp(0.0, 255.0) as u8;
-            let c = Color { r: v(c.r), g: v(c.g), b: v(c.b), a: 255 };
-            let c = c.mix(Color { a: 255, ..tint }, tint.a as f32 / 255.0);
-            *p = c.legible(dark).premul();
-        }
+        let px = px.iter().map(|p| Color { a: 255, ..look(Color::rgb(*p & 0xff_ffff)) }.premul());
         Self {
-            level: Level { w, h, px },
+            level: Level { w, h, px: px.collect() },
             sx: w as f32 / screen.0.max(1) as f32,
             sy: h as f32 / screen.1.max(1) as f32,
+        }
+    }
+
+    pub fn soften(px: &mut [u32], w: i32, h: i32) {
+        assert!(w > 0 && h > 0 && px.len() == (w * h) as usize);
+        for _ in 0..3 {
+            blur(px, w as usize, h as usize, 3);
         }
     }
 
@@ -164,8 +154,10 @@ impl Backdrop {
             self.line(x, row, w, &mut line);
             // A touch of grain hides the steps between neighbouring shades.
             all.extend(line.iter().enumerate().map(|(i, p)| {
-                let n = (i as u32).wrapping_mul(0x9e37_79b1) ^ (row as u32).wrapping_mul(0x85eb_ca6b);
-                let n = ((n ^ n >> 15).wrapping_mul(0x2c1b_3c6d) >> 29).min(4) as i32 - 2;
+                let n = (i as u32).wrapping_mul(374_761_393) ^ (row as u32).wrapping_mul(668_265_263);
+                let n = (n ^ n >> 13).wrapping_mul(1_274_126_177);
+                let n = (n ^ n >> 16).wrapping_mul(0x9e37_79b1);
+                let n = (n >> 24) as i32 % 3 - 1;
                 let v = |s: u32| ((p >> s & 255) as i32 + n).clamp(0, 255) as u32;
                 0xff00_0000 | v(16) << 16 | v(8) << 8 | v(0)
             }));
@@ -219,7 +211,7 @@ mod tests {
 
     #[test]
     fn backdrop_covers_the_screen_and_beyond() {
-        let b = Backdrop::new(4, 4, vec![0xff808080; 16], (1366, 768), Color::BLACK.alpha(0.0), 1.0, true);
+        let b = Backdrop::new(4, 4, &[0xff808080; 16], (1366, 768), |c| c);
         let mut line = Vec::new();
         b.line(-50, 2000, 1500, &mut line);
         assert!(line.len() == 1500 && line.iter().all(|p| p >> 24 == 255));

@@ -6,7 +6,7 @@ use windows::{
     core::{Interface, BOOL, PCWSTR, PWSTR},
     Win32::{
         Foundation::*,
-        Graphics::Dwm::*,
+        Graphics::{Dwm::*, Gdi::*},
         Storage::{EnhancedStorage::PKEY_AppUserModel_ID, FileSystem::*, Packaging::Appx::*},
         System::{Com::*, Threading::*},
         UI::{
@@ -17,6 +17,7 @@ use windows::{
 };
 
 pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
+pub const DOWNLOADS: &str = "shell:Downloads";
 pub const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 
 /// One program with windows open.
@@ -250,6 +251,38 @@ pub fn focus(h: HWND) {
             let _ = ShowWindowAsync(h, SW_RESTORE);
         }
         let _ = SetForegroundWindow(h);
+    }
+}
+
+/// Fill the screen, or go back to the old size.
+pub fn zoom(h: HWND) {
+    unsafe {
+        let _ = ShowWindowAsync(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+    }
+}
+
+/// Fill one half of the space that the bar and the dock leave free.
+pub fn half(h: HWND, right: bool) {
+    unsafe {
+        if IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m);
+        let (mut outer, mut seen) = (RECT::default(), RECT::default());
+        let _ = GetWindowRect(h, &mut outer);
+        let size = size_of::<RECT>() as u32;
+        let p = (&raw mut seen).cast();
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, p, size).is_err() {
+            seen = outer;
+        }
+        let w = m.rcWork;
+        let mid = (w.left + w.right) / 2;
+        let (l, r) = if right { (mid, w.right) } else { (w.left, mid) };
+        // Windows have invisible borders; what is seen should fill the half.
+        let (l, t) = (l - (seen.left - outer.left), w.top - (seen.top - outer.top));
+        let (r, b) = (r + outer.right - seen.right, w.bottom + outer.bottom - seen.bottom);
+        let _ = SetWindowPos(h, None, l, t, r - l, b - t, SWP_NOZORDER | SWP_ASYNCWINDOWPOS);
     }
 }
 

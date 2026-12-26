@@ -1,6 +1,9 @@
 //! Menus on glass.
 
-use crate::{cx::Cx, sheet::Sheet};
+use crate::{
+    cx::{Act, Cx, Material},
+    sheet::Sheet,
+};
 use taranga_core::motion::Spring;
 use taranga_paint::{Color, Rect};
 use windows::{
@@ -8,12 +11,13 @@ use windows::{
     Win32::UI::Input::KeyboardAndMouse::*,
 };
 
-const ROW: f32 = 28.0;
+const ROW: f32 = 24.0;
 const GAP: f32 = 11.0;
-const PAD: f32 = 6.0;
+const PAD: f32 = 5.0;
 
-pub const ACCENT: Color = Color::rgb(0x3d7eea);
-const DANGER: Color = Color::rgb(0xd8483f);
+pub const ACCENT: Color = Color::rgb(0x007aff);
+/// An entry that only tells something.
+const NOTE: usize = usize::MAX;
 
 pub struct Entry {
     /// 0 is a separator.
@@ -22,7 +26,6 @@ pub struct Entry {
     /// Shown at the right in a quieter colour.
     pub hint: &'static str,
     pub ticked: bool,
-    pub danger: bool,
 }
 
 /// Builds the entries of a menu.
@@ -31,7 +34,7 @@ pub struct List(pub Vec<Entry>);
 
 impl List {
     pub fn add(mut self, id: usize, text: &str, ticked: bool) -> Self {
-        self.0.push(Entry { id, text: text.into(), hint: "", ticked, danger: false });
+        self.0.push(Entry { id, text: text.into(), hint: "", ticked });
         self
     }
     pub fn line(self) -> Self {
@@ -48,11 +51,14 @@ impl List {
         }
         self
     }
-    pub fn danger(mut self) -> Self {
-        if let Some(e) = self.0.last_mut() {
-            e.danger = true;
-        }
-        self
+    pub fn act(self, a: Act, text: &str) -> Self {
+        self.add(a as usize, text, false)
+    }
+    pub fn tick(self, a: Act, text: &str, on: bool) -> Self {
+        self.add(a as usize, text, on)
+    }
+    pub fn note(self, text: &str) -> Self {
+        self.add(NOTE, text, false)
     }
 }
 
@@ -77,7 +83,7 @@ pub struct Menu {
 impl Menu {
     pub fn new() -> Result<Self> {
         Ok(Self {
-            sheet: Sheet::new(w!("Taranga Menu"))?,
+            sheet: Sheet::new(w!("Taranga Menu"), Material::Thick)?,
             list: Vec::new(),
             hot: None,
             mark: Spring::new(0.0, 0.11, 1.0),
@@ -90,17 +96,27 @@ impl Menu {
         self.hot = None;
         self.glow.snap(0.0);
         let f = cx.scale;
-        let mut wide = 170.0 * f;
+        let mut wide = 150.0 * f;
+        let indent = self.indent();
         for e in &self.list {
             let text = cx.text.get(&e.text, 13.0 * f, false, 320.0 * f).w;
             let hint = if e.hint.is_empty() { 0 } else { cx.text.get(e.hint, 12.0 * f, false, 200.0 * f).w };
-            wide = wide.max((text + hint) as f32 + if hint > 0 { 78.0 } else { 54.0 } * f);
+            wide = wide.max((text + hint) as f32 + (indent + if hint > 0 { 44.0 } else { 22.0 }) * f);
         }
         let tall = (self.top(self.list.len()) + PAD) * f;
         let x = if at.centred { at.x - (wide / 2.0) as i32 } else { at.x };
         self.sheet.open(cx, x, at.y, wide, tall, at.upward);
         self.paint(cx);
         self.sheet.appear();
+    }
+
+    /// Where text starts: only menus with ticks leave room for them.
+    fn indent(&self) -> f32 {
+        if self.list.iter().any(|e| e.ticked) {
+            25.0
+        } else {
+            14.0
+        }
     }
 
     fn top(&self, i: usize) -> f32 {
@@ -113,7 +129,11 @@ impl Menu {
             return None;
         }
         let y = (y as f32 - r.y) / cx.scale;
-        (0..self.list.len()).find(|&i| self.list[i].id != 0 && y >= self.top(i) && y < self.top(i) + ROW)
+        (0..self.list.len()).find(|&i| self.can(i) && y >= self.top(i) && y < self.top(i) + ROW)
+    }
+
+    fn can(&self, i: usize) -> bool {
+        !matches!(self.list[i].id, 0 | NOTE)
     }
 
     fn set(&mut self, hot: Option<usize>) {
@@ -149,8 +169,7 @@ impl Menu {
 
     pub fn key(&mut self, key: u16) -> Option<usize> {
         let n = self.list.len();
-        let next =
-            |from: usize, by: usize| (1..=n).map(|k| (from + k * by) % n).find(|&i| self.list[i].id != 0);
+        let next = |from: usize, by: usize| (1..=n).map(|k| (from + k * by) % n).find(|&i| self.can(i));
         match VIRTUAL_KEY(key) {
             VK_ESCAPE => self.sheet.close(),
             VK_DOWN if n > 0 => self.set(next(self.hot.unwrap_or(n - 1), 1)),
@@ -174,36 +193,40 @@ impl Menu {
     }
 
     pub fn paint(&mut self, cx: &mut Cx) {
+        let indent = self.indent();
         let (list, hot) = (&self.list, self.hot);
         let (mark, glow) = (self.mark.value, self.glow.value.clamp(0.0, 1.0));
-        self.sheet.paint(cx, 13.0 * cx.scale, |c, cx, r| {
+        self.sheet.paint(cx, Some(13.0 * cx.scale), |c, cx, _, r| {
             let f = cx.scale;
             let ink = cx.ink();
             if glow > 0.01 {
-                let bad = hot.is_some_and(|i| list[i].danger);
-                let m = Rect::new(r.x + 6.0 * f, r.y + mark * f, r.w - 12.0 * f, ROW * f);
-                c.rrect(m, 7.0 * f, if bad { DANGER } else { ACCENT }.alpha(glow));
+                let m = Rect::new(r.x + PAD * f, r.y + mark * f, r.w - 2.0 * PAD * f, ROW * f);
+                c.rrect(m, 8.0 * f, ACCENT.alpha(glow));
             }
             let mut y = r.y + PAD * f;
             for (i, e) in list.iter().enumerate() {
                 if e.id == 0 {
-                    let line = Rect::new(r.x + 14.0 * f, (y + GAP * f / 2.0).floor(), r.w - 28.0 * f, 1.0);
-                    c.rrect(line, 0.0, ink.alpha(0.14));
+                    let y0 = (y + GAP * f / 2.0).floor();
+                    c.rrect(Rect::new(r.x + 14.0 * f, y0, r.w - 28.0 * f, 1.0), 0.0, ink.alpha(0.13));
                     y += GAP * f;
                     continue;
                 }
-                let tone = if hot == Some(i) { ink.mix(Color::WHITE, glow) } else { ink };
+                let tone = match hot == Some(i) {
+                    true => ink.mix(Color::WHITE, glow),
+                    false if e.id == NOTE => ink.alpha(0.5),
+                    false => ink,
+                };
                 let mid = y + ROW * f / 2.0;
                 if e.ticked {
-                    let x = r.x + 18.0 * f;
-                    c.line((x - 3.6 * f, mid + 0.2 * f), (x - 1.0 * f, mid + 3.0 * f), 1.6 * f, tone);
-                    c.line((x - 1.0 * f, mid + 3.0 * f), (x + 4.0 * f, mid - 3.4 * f), 1.6 * f, tone);
+                    let x = r.x + 14.0 * f;
+                    c.line((x - 3.2 * f, mid + 0.4 * f), (x - 0.9 * f, mid + 2.9 * f), 1.5 * f, tone);
+                    c.line((x - 0.9 * f, mid + 2.9 * f), (x + 3.4 * f, mid - 3.2 * f), 1.5 * f, tone);
                 }
                 let m = cx.text.get(&e.text, 13.0 * f, false, 320.0 * f);
-                c.mask(&m, r.x + 31.0 * f, mid - m.h as f32 / 2.0, tone);
+                c.mask(&m, r.x + indent * f, mid - m.h as f32 / 2.0, tone);
                 if !e.hint.is_empty() {
                     let m = cx.text.get(e.hint, 12.0 * f, false, 200.0 * f);
-                    c.mask(&m, r.right() - 18.0 * f - m.w as f32, mid - m.h as f32 / 2.0, tone.alpha(0.55));
+                    c.mask(&m, r.right() - 14.0 * f - m.w as f32, mid - m.h as f32 / 2.0, tone.alpha(0.45));
                 }
                 y += ROW * f;
             }
