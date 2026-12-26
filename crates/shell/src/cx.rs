@@ -46,6 +46,7 @@ pub enum Act {
     ChooseMark,
     WaveMark,
     FullScreen,
+    Genie,
     Larger,
     Smaller,
     Clock24,
@@ -68,7 +69,7 @@ pub enum Act {
 impl Act {
     pub fn from_id(id: usize) -> Option<Act> {
         use Act::*;
-        const ALL: [Act; 40] = [
+        const ALL: [Act; 41] = [
             AutoUpdate,
             FinishUpdate,
             Calendar,
@@ -82,6 +83,7 @@ impl Act {
             ChooseMark,
             WaveMark,
             FullScreen,
+            Genie,
             Larger,
             Smaller,
             Search,

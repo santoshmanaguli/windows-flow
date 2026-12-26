@@ -6,6 +6,7 @@ pub mod cal;
 pub mod calc;
 pub mod config;
 pub mod dock;
+pub mod genie;
 pub mod motion;
 pub mod release;
 pub mod search;

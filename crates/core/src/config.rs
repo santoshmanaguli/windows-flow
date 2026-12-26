@@ -15,6 +15,8 @@ pub struct Config {
     /// A maximised window gets the whole screen; dock and bar come when the pointer
     /// touches their edge.
     pub full_screen: bool,
+    /// Minimised windows flow into their icon.
+    pub genie: bool,
     pub hide_taskbar: bool,
     pub menu_bar: bool,
     pub clock_24h: bool,
@@ -34,6 +36,7 @@ impl Default for Config {
             magnify: 1.7,
             auto_hide: false,
             full_screen: true,
+            genie: true,
             hide_taskbar: false,
             menu_bar: true,
             clock_24h: false,
@@ -68,6 +71,7 @@ impl Config {
                 "icon_size" => c.icon_size = number(c.icon_size, ICON_MIN, ICON_MAX),
                 "magnify" => c.magnify = number(c.magnify, 1.0, 2.5),
                 "auto_hide" => c.auto_hide = flag(c.auto_hide),
+                "genie" => c.genie = flag(c.genie),
                 "full_screen" => c.full_screen = flag(c.full_screen),
                 "hide_taskbar" => c.hide_taskbar = flag(c.hide_taskbar),
                 "menu_bar" => c.menu_bar = flag(c.menu_bar),
@@ -90,6 +94,7 @@ impl Config {
             "# Taranga settings. Save the file, then restart Taranga.\n\
              \n# Dock\nicon_size = {}\nmagnify = {}\nauto_hide = {}\n\
              \n# Maximised windows use the whole screen, dock and bar come at its edges\nfull_screen = {}\n\
+             \n# Minimised windows flow into their icon in the dock\ngenie = {}\n\
              \n# Windows taskbar: true hides it while Taranga runs\nhide_taskbar = {}\n\
              \n# Menu bar\nmenu_bar = {}\nclock_24h = {}\n# A picture for the top left corner; empty is the wave\nmark = {}\n\
              \n# Search file names in Desktop, Documents and Downloads\nsearch_files = {}\n\
@@ -98,6 +103,7 @@ impl Config {
             self.magnify,
             self.auto_hide,
             self.full_screen,
+            self.genie,
             self.hide_taskbar,
             self.menu_bar,
             self.clock_24h,

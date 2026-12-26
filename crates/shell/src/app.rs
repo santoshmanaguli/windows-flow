@@ -7,6 +7,7 @@ use crate::{
     cx::{Act, Cx},
     dock::Dock,
     finder::{self, Finder},
+    genie::{self, Genie},
     menu::Menu,
     panel::Panel,
     store, taskbar,
@@ -69,6 +70,7 @@ pub fn main() {
         ["--quit"] => return ask_quit(),
         ["--restore"] => {
             ask_quit();
+            genie::give_back();
             taskbar::restore();
             return taskbar::show();
         }
@@ -90,9 +92,11 @@ pub fn main() {
     }
     // In case an earlier copy and its guard were both killed.
     taskbar::restore();
+    genie::give_back();
     if let Err(e) = run() {
         store::write("crash.txt", &format!("Could not start: {e}\n"));
     }
+    genie::give_back();
     taskbar::restore();
 }
 
@@ -132,14 +136,22 @@ unsafe extern "system" fn window_event(
     if event == EVENT_OBJECT_LOCATIONCHANGE {
         // Comes for every pixel of a drag, and before the window counts as maximised. So
         // only remember which window it was, and look at it a moment later.
+        if GetAncestor(h, GA_ROOT) != h {
+            return;
+        }
         MOVED.store(h.0, Ordering::Relaxed);
-        if GetAncestor(h, GA_ROOT) == h && !MOVE_PENDING.swap(true, Ordering::Relaxed) {
+        if !MOVE_PENDING.swap(true, Ordering::Relaxed) {
             SetTimer(Some(HWND(DOCK.load(Ordering::Relaxed))), MOVE, 90, None);
         }
         return;
     }
     if event != EVENT_SYSTEM_FOREGROUND && GetAncestor(h, GA_ROOT) != h && event != EVENT_OBJECT_DESTROY {
         return;
+    }
+    match event {
+        EVENT_SYSTEM_MINIMIZESTART => win::push(Event::Minimised(h)),
+        EVENT_SYSTEM_MINIMIZEEND => win::push(Event::Restored(h)),
+        _ => {}
     }
     // Not restarted by later events, or a busy program could put it off for ever.
     if !PENDING.swap(true, Ordering::Relaxed) {
@@ -160,6 +172,7 @@ struct App {
     menu: Menu,
     panel: Panel,
     calendar: Calendar,
+    genie: Genie,
     /// The menu came from the dock, not from the bar.
     from_dock: bool,
     /// The window in front that is not ours.
@@ -190,6 +203,9 @@ fn run() -> Result<()> {
     if cx.cfg.hide_taskbar {
         taskbar::hide();
     }
+    if cx.cfg.genie && !cx.calm {
+        genie::take_over();
+    }
     dock.dirty = true;
     let mut app = App {
         cx,
@@ -199,6 +215,7 @@ fn run() -> Result<()> {
         menu: Menu::new()?,
         panel: Panel::new()?,
         calendar: Calendar::new()?,
+        genie: Genie::default(),
         from_dock: false,
         behind: None,
         fullscreen: false,
@@ -300,7 +317,8 @@ impl App {
             if self.calendar.sheet.surf.visible && (k || self.calendar.sheet.dirty) {
                 self.calendar.paint(&mut self.cx);
             }
-            moving = d || b || f || m || p || k;
+            let g = self.genie.step(dt);
+            moving = d || b || f || m || p || k || g;
             if moving {
                 // Wait until the screen has taken this frame.
                 let t = Instant::now();
@@ -469,6 +487,7 @@ impl App {
                 }
                 MOVE_PENDING.store(false, Ordering::Relaxed);
                 let h = HWND(MOVED.load(Ordering::Relaxed));
+                self.genie.look_again();
                 if self.is_maximised(h) != self.maximised.contains(&h) {
                     self.refresh();
                 }
@@ -498,6 +517,15 @@ impl App {
                 }
                 self.fit_maximised();
             }
+            Event::Minimised(h) => {
+                if self.flows() {
+                    if let Some(icon) = self.dock.icon_of(&self.cx, h) {
+                        self.genie.close(h, icon, dock);
+                    }
+                }
+            }
+            Event::Restored(h) => self.genie.came_back(h),
+            Event::Focus(h) => self.focus(h),
             Event::Hotkey => self.act(Act::Search),
             Event::Timer(REFRESH) => {
                 unsafe {
@@ -550,7 +578,7 @@ impl App {
             }
             None if id >= WINDOWS => {
                 if let Some(h) = self.bar.windows.get(id - WINDOWS) {
-                    apps::focus(*h);
+                    self.focus(*h);
                 }
             }
             None if self.from_dock => {
@@ -671,6 +699,10 @@ impl App {
             .flat_map(|r| r.windows.iter().copied())
             .filter(|h| self.is_maximised(*h))
             .collect();
+        for h in running.iter().flat_map(|r| r.windows.iter()) {
+            self.genie.saw(*h);
+        }
+        self.genie.keep(|h| running.iter().any(|r| r.windows.contains(&h)));
         self.set_immersive(self.cx.cfg.full_screen && !self.maximised.is_empty());
         self.bar.check_cover(running.iter().flat_map(|r| r.windows.iter().copied()));
         self.dock.update(&mut self.cx, running, active);
@@ -699,6 +731,26 @@ impl App {
             let used: Vec<String> = self.dock.targets().map(String::from).collect();
             self.cx.keep_icons(|k| used.iter().any(|u| u == k));
         }
+    }
+
+    /// Do windows flow into their icons at the moment?
+    fn flows(&self) -> bool {
+        self.cx.cfg.genie && !self.cx.calm && !self.fullscreen
+    }
+
+    fn focus(&mut self, h: HWND) {
+        unsafe {
+            if self.flows() && IsIconic(h).as_bool() {
+                if let Some(icon) = self.dock.icon_of(&self.cx, h) {
+                    // Now, while the click still gives us the right to.
+                    let _ = SetForegroundWindow(h);
+                    if self.genie.open(h, icon, self.dock.surf.hwnd) {
+                        return;
+                    }
+                }
+            }
+        }
+        apps::focus(h);
     }
 
     fn is_maximised(&self, h: HWND) -> bool {
@@ -863,6 +915,14 @@ impl App {
                 return win::push(Event::Look);
             }
             Act::AutoHide => c.auto_hide = !c.auto_hide,
+            Act::Genie => {
+                c.genie = !c.genie;
+                if c.genie {
+                    genie::take_over();
+                } else {
+                    genie::give_back();
+                }
+            }
             Act::FullScreen => {
                 c.full_screen = !c.full_screen;
                 self.refresh();

@@ -15,6 +15,8 @@ mod dock;
 #[cfg(windows)]
 mod finder;
 #[cfg(windows)]
+mod genie;
+#[cfg(windows)]
 mod glyph;
 #[cfg(windows)]
 mod menu;

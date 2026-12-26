@@ -50,6 +50,12 @@ pub enum Event {
     /// While watched: the pointer came to the top (1) or bottom (2) of the screen, or
     /// left both (0).
     Border(u8),
+    /// This window was minimised.
+    Minimised(HWND),
+    /// This window is back from being minimised.
+    Restored(HWND),
+    /// Bring this window to the front, out of its icon if it is there.
+    Focus(HWND),
     Hotkey,
     Timer(usize),
     Wake,

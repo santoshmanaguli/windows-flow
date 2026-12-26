@@ -5,7 +5,7 @@ use crate::{
     cx::{Act, Cx, Material, ICON_GAP},
     menu::{At, List},
     taskbar::Edge,
-    win::{self, from_wide, Surface},
+    win::{self, from_wide, Event, Surface},
 };
 use taranga_core::{
     config::{ICON_MAX, ICON_MIN},
@@ -455,6 +455,18 @@ impl Dock {
         ends.is_some_and(|(a, b)| x >= a.left && x < b.right) && (p.y - self.floor).abs() <= high as i32
     }
 
+    /// Where on the screen the icon of this window is, or goes when the dock comes out.
+    pub fn icon_of(&self, cx: &Cx, h: HWND) -> Option<RECT> {
+        let n = self.items.iter().position(|i| i.windows.contains(&h))?;
+        let slot = self.slots.get(n)?;
+        let size = self.icon as i32;
+        let left = self.pos.0 + ((slot.left + slot.right) / 2.0) as i32 - size / 2;
+        // An icon that stays hidden is below the edge of the screen.
+        let away = cx.cfg.auto_hide && self.shown.value < 0.5;
+        let top = if away { self.floor } else { self.floor - (6.0 * cx.scale + self.pad(cx)) as i32 - size };
+        Some(RECT { left, top, right: left + size, bottom: top + size })
+    }
+
     fn on_line(&self, x: i32) -> bool {
         self.at(x).is_some_and(|i| self.items[i].kind == Kind::Line)
     }
@@ -553,13 +565,13 @@ impl Dock {
                 if active == Some(*one) {
                     apps::minimize(*one)
                 } else {
-                    apps::focus(*one)
+                    win::push(Event::Focus(*one))
                 }
             }
             // Front window first in the list, so the last is the one not seen longest.
             (Kind::App, many) => {
                 let front = active.is_some_and(|a| many.contains(&a));
-                apps::focus(if front { many[many.len() - 1] } else { many[0] });
+                win::push(Event::Focus(if front { many[many.len() - 1] } else { many[0] }));
             }
         }
         self.dirty = true;
@@ -662,7 +674,9 @@ impl Dock {
             (105, _) => windows.iter().for_each(|h| apps::close(*h)),
             (106, Some(p)) if p > 0 => pins.swap(p, p - 1),
             (107, Some(p)) if p + 1 < pins.len() => pins.swap(p, p + 1),
-            (id @ 200..=211, _) => windows.get(id - 200).into_iter().for_each(|h| apps::focus(*h)),
+            (id @ 200..=211, _) => {
+                windows.get(id - 200).into_iter().for_each(|h| win::push(Event::Focus(*h)))
+            }
             _ => {}
         }
         if matches!(id, 104 | 106 | 107) {

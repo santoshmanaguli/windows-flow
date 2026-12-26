@@ -396,6 +396,7 @@ impl Bar {
                 .tick(Act::AutoHide, "Hide Dock Automatically", c.auto_hide)
                 .tick(Act::Magnify, "Dock Magnification", c.magnify > 1.0)
                 .tick(Act::FullScreen, "Full Screen When Maximised", c.full_screen)
+                .tick(Act::Genie, "Minimise into Dock Icon", c.genie)
                 .tick(Act::HideTaskbar, "Hide Windows Taskbar", c.hide_taskbar)
                 .tick(Act::Clock24, "24-Hour Clock", c.clock_24h)
                 .tick(Act::Login, "Open at Login", self.login)

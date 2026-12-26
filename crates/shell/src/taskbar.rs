@@ -139,7 +139,7 @@ pub fn show() {
     }
 }
 
-fn start_guard() -> bool {
+pub fn start_guard() -> bool {
     // One for our whole life is enough, however often the taskbar comes and goes.
     static RUNS: AtomicBool = AtomicBool::new(false);
     if RUNS.load(Ordering::Relaxed) {
@@ -161,6 +161,7 @@ pub fn guard(pid: u32) {
             let _ = CloseHandle(p);
         }
     }
+    crate::genie::give_back_for(pid);
     // A new copy may already have hidden the taskbar again; that one has its own guard.
     let ours = |note: String| note.split_whitespace().next() == Some(&pid.to_string());
     if store::read(NOTE).is_some_and(ours) {
