@@ -5,7 +5,7 @@ use crate::{
     text::Text,
     worker::{Glass, Glasses, Workers, PICTURE},
 };
-use flow_core::config::Config;
+use flow_core::config::{Config, Look, WAVE};
 use flow_paint::{Backdrop, Canvas, Color, Image, Rect};
 use std::{collections::HashMap, rc::Rc};
 use windows::{
@@ -51,6 +51,26 @@ pub enum Act {
     Wallpaper,
     ChooseMark,
     WaveMark,
+    WindowsMark,
+    LookAuto,
+    LookLight,
+    LookDark,
+    BatteryPercent,
+    Corner0,
+    Corner1,
+    Corner2,
+    Corner3,
+    MissionControl,
+    /// All windows of the program in front.
+    Expose,
+    Desktop,
+    Apps,
+    DownloadsGrid,
+    Store,
+    RecentItems,
+    ForceQuit,
+    LogOut,
+    Notifications,
     FullScreen,
     Genie,
     Larger,
@@ -75,7 +95,7 @@ pub enum Act {
 impl Act {
     pub fn from_id(id: usize) -> Option<Act> {
         use Act::*;
-        const ALL: [Act; 46] = [
+        const ALL: [Act; 65] = [
             AutoUpdate,
             FinishUpdate,
             CheckUpdate,
@@ -93,6 +113,25 @@ impl Act {
             Wallpaper,
             ChooseMark,
             WaveMark,
+            WindowsMark,
+            LookAuto,
+            LookLight,
+            LookDark,
+            BatteryPercent,
+            Corner0,
+            Corner1,
+            Corner2,
+            Corner3,
+            MissionControl,
+            Expose,
+            Desktop,
+            Apps,
+            DownloadsGrid,
+            Store,
+            RecentItems,
+            ForceQuit,
+            LogOut,
+            Notifications,
             FullScreen,
             Genie,
             Larger,
@@ -216,7 +255,10 @@ impl Cx {
                 Some((&raw mut light).cast()),
                 Some(&mut n),
             );
-            self.dark = light == 0;
+            self.dark = match self.cfg.look {
+                Look::Auto => light == 0,
+                look => look == Look::Dark,
+            };
         }
         if self.scale != scale {
             self.text.reset();
@@ -302,8 +344,13 @@ impl Cx {
     /// Draw the person's own picture for the corner of the bar. Returns false if there is
     /// none, or it cannot be read.
     pub fn draw_mark(&mut self, c: &mut Canvas, r: Rect) -> bool {
-        let Some(path) = &self.cfg.mark else { return false };
-        match self.icon(&format!("{PICTURE}{path}")) {
+        let what = match self.cfg.mark.as_deref() {
+            // The icon this Windows gives to itself, read from the computer it runs on.
+            None => format!("{PICTURE}{}", windows_file("@WLOGO_96x96.png")),
+            Some(WAVE) => return false,
+            Some(path) => format!("{PICTURE}{path}"),
+        };
+        match self.icon(&what) {
             Icon::Here(i) => c.image(&i, r, 1.0),
             Icon::Coming => {}
             Icon::Missing => return false,
@@ -330,4 +377,10 @@ impl Cx {
         let (x, y) = (r.x + (r.w - m.w as f32) / 2.0, r.y + (r.h - m.h as f32) / 2.0);
         c.mask(&m, x, y, Color::WHITE.alpha(opacity));
     }
+}
+
+/// A program that belongs to Windows.
+pub fn windows_file(name: &str) -> String {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    format!(r"{root}\System32\{name}")
 }

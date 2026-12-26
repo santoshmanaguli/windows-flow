@@ -9,6 +9,7 @@ use crate::{
 };
 use flow_paint::{Backdrop, Color, Image};
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     sync::mpsc::*,
     time::Duration,
@@ -82,6 +83,10 @@ pub struct Glasses {
 }
 
 pub enum News {
+    /// The newest files in Downloads.
+    Downloads(Vec<Entry>),
+    /// What was opened last, newest first.
+    Recent(Vec<Entry>),
     /// This version is in place and runs from the next start on.
     Updated(String, bool),
     /// There is none, or (false) nobody could be asked.
@@ -121,8 +126,12 @@ pub struct Glass {
 
 pub struct Workers {
     pub news: Receiver<News>,
-    icons: Sender<(String, i32)>,
+    icons: [Sender<(String, i32)>; 3],
+    /// Which of them is asked next.
+    turn: Cell<usize>,
     index: Sender<bool>,
+    /// True for the downloads, false for what was opened last.
+    newest: Sender<bool>,
     wall: Sender<Glass>,
     sound: Sender<Sound>,
     wifi: Sender<Option<String>>,
@@ -163,18 +172,31 @@ impl Workers {
         let post = Post(tx, wake.0 as isize);
         Self {
             news,
-            icons: spawn(&post, |rx: Receiver<(String, i32)>, post| {
-                for (target, size) in rx {
-                    let img = icon(&target, size);
-                    post.send(News::Icon(target, img));
-                }
+            // Windows takes its time for each, and the grid of all apps asks for many.
+            icons: std::array::from_fn(|_| {
+                spawn(&post, |rx: Receiver<(String, i32)>, post| {
+                    for (target, size) in rx {
+                        let img = icon(&target, size);
+                        post.send(News::Icon(target, img));
+                    }
+                })
             }),
+            turn: Cell::new(0),
             index: spawn(&post, |rx: Receiver<bool>, post| {
                 for files in rx {
                     post.send(News::Apps(list_apps()));
                     if files {
                         post.send(News::Files(list_files()));
                     }
+                }
+            }),
+            newest: spawn(&post, |rx: Receiver<bool>, post| {
+                for downloads in rx {
+                    post.send(if downloads {
+                        News::Downloads(downloads_now())
+                    } else {
+                        News::Recent(recent())
+                    });
                 }
             }),
             wall: spawn(&post, |rx: Receiver<Glass>, post| {
@@ -211,13 +233,17 @@ impl Workers {
     }
 
     pub fn icon(&self, target: &str, size: i32) {
-        let _ = self.icons.send((target.to_string(), size));
+        let turn = self.turn.replace(self.turn.get() + 1);
+        let _ = self.icons[turn % self.icons.len()].send((target.to_string(), size));
     }
     pub fn index(&self, files: bool) {
         let _ = self.index.send(files);
     }
     pub fn backdrop(&self, g: Glass) {
         let _ = self.wall.send(g);
+    }
+    pub fn newest(&self, downloads: bool) {
+        let _ = self.newest.send(downloads);
     }
     pub fn update(&self, asked: bool) {
         let _ = self.update.send(asked);
@@ -524,6 +550,30 @@ fn list_files() -> Vec<Entry> {
             walk(Path::new(&dir), 5, &mut all, &|_| true);
         }
     }
+    all
+}
+
+/// What lies directly in this folder of Windows, the newest first.
+fn newest_in(folder: &windows::core::GUID, most: usize, want: &dyn Fn(&Path) -> bool) -> Vec<Entry> {
+    let dir = unsafe { SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None) };
+    let Some(dir) = dir.ok().and_then(take) else { return Vec::new() };
+    let mut all = Vec::new();
+    walk(Path::new(&dir), 0, &mut all, want);
+    let age = |e: &Entry| std::fs::metadata(&e.target).and_then(|m| m.modified()).ok();
+    all.sort_by_cached_key(|e| std::cmp::Reverse(age(e)));
+    all.truncate(most);
+    all
+}
+
+fn downloads_now() -> Vec<Entry> {
+    newest_in(&FOLDERID_Downloads, 12, &|_| true)
+}
+
+/// Windows keeps a link to each file one opens.
+fn recent() -> Vec<Entry> {
+    let link = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    let mut all = newest_in(&FOLDERID_Recent, 12, &link);
+    all.iter_mut().for_each(|e| e.name = e.name.trim_end_matches(".lnk").to_string());
     all
 }
 

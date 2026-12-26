@@ -27,14 +27,11 @@ fn ease(t: f32) -> f32 {
 /// kept us busy, `late` the share of frames that came too late. One row means the whole
 /// window shrinks in one piece, which every computer can do.
 pub fn next_count(now: usize, work: f32, late: f32) -> usize {
-    let next = match () {
-        _ if work > 5.0 || late > 0.35 => now / 3,
-        _ if work > 2.5 || late > 0.12 => now * 2 / 3,
-        _ if work < 1.2 && late < 0.04 => now + now / 4 + 1,
-        _ => now,
-    };
+    // A quarter of a frame is ours. Late frames may have other reasons, so they count less.
+    let fits = now as f32 * (4.0 / work.max(0.1)).clamp(0.5, 1.4);
+    let next = if late > 0.6 { fits.min(now as f32 * 0.6) } else { fits } as usize;
     // Fewer than this look like stairs.
-    if next < 14 {
+    if next < 12 {
         1
     } else {
         next.min(MOST)
@@ -42,31 +39,59 @@ pub fn next_count(now: usize, work: f32, late: f32) -> usize {
 }
 
 /// The count to begin with on a computer we do not know, and the highest.
-pub const FIRST: usize = 40;
-pub const MOST: usize = 120;
+pub const FIRST: usize = 60;
+pub const MOST: usize = 140;
 
 /// The rows at time `t`: 0 is the window as it stands, 1 is all of it inside the icon.
-pub fn rows(window: Area, icon: Area, t: f32, count: usize) -> impl Iterator<Item = Row> {
+pub fn rows(window: Area, icon: Area, t: f32, count: usize) -> Vec<Row> {
+    if count <= 1 {
+        let to = std::array::from_fn(|i| mix(window[i], icon[i], ease(t)).round());
+        return vec![Row { from: (0.0, 1.0), to }];
+    }
     let bend = ease(t / 0.5);
     let slide = ease((t - 0.2) / 0.8);
     let (top, foot) = (mix(window[1], icon[1], slide), mix(window[3], icon[3], bend));
     let deep = (icon[1] - window[1]).max(1.0);
     // How far the sides have come to the icon at height `y`.
-    let side = move |y: f32| ease((y - window[1]) / deep) * bend;
-    let n = count.max(1);
-    let whole =
-        Row { from: (0.0, 1.0), to: std::array::from_fn(|i| mix(window[i], icon[i], ease(t)).round()) };
-    (0..n).map(move |i| {
-        if n == 1 {
-            return whole;
+    let side = |y: f32| ease((y - window[1]) / deep) * bend;
+
+    // Thin rows where the sides run flat, for there the steps between rows show most.
+    const FINE: usize = 96;
+    let wide = (window[0] - icon[0]).abs().max((window[2] - icon[2]).abs());
+    let weight = |v: f32| {
+        let y = mix(top, foot, v);
+        (y - top) * 0.6 + (side(y) - side(top)) * wide
+    };
+    let all: Vec<f32> = (0..=FINE).map(|i| weight(i as f32 / FINE as f32)).collect();
+    let mut at = 0;
+    let mut cut = |i: usize| {
+        if i == 0 || i == count {
+            return (i / count) as f32;
         }
-        let (a, b) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
-        // Whole pixels, shared by neighbours, so that no gap opens between rows.
-        let (y0, y1) = (mix(top, foot, a).round(), mix(top, foot, b).round());
-        let s = side((y0 + y1) / 2.0);
-        let (l, r) = (mix(window[0], icon[0], s), mix(window[2], icon[2], s));
-        Row { from: (a, b), to: [l.round(), y0, r.round(), y1] }
-    })
+        let want = all[FINE] * i as f32 / count as f32;
+        while at + 1 < FINE && all[at + 1] < want {
+            at += 1;
+        }
+        let part = (want - all[at]) / (all[at + 1] - all[at]).max(1e-6);
+        ((at as f32 + part.clamp(0.0, 1.0)) / FINE as f32).clamp(0.0, 1.0)
+    };
+    let cuts: Vec<f32> = (0..=count).map(&mut cut).collect();
+    cuts.windows(2)
+        .map(|c| {
+            // Whole pixels, shared by neighbours, so that no gap opens between rows.
+            let (y0, y1) = (mix(top, foot, c[0]).round(), mix(top, foot, c[1]).round());
+            let s = side((y0 + y1) / 2.0);
+            let (l, r) = (mix(window[0], icon[0], s), mix(window[2], icon[2], s));
+            Row { from: (c[0], c[1]), to: [l.round(), y0, r.round(), y1] }
+        })
+        .collect()
+}
+
+/// A window on its way from one place to another, as when it is maximised.
+pub fn between(a: Area, b: Area, t: f32) -> Area {
+    // Off quickly, and a soft landing.
+    let t = 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4);
+    std::array::from_fn(|i| mix(a[i], b[i], t).round())
 }
 
 /// It goes out only when it is nearly inside the icon.
@@ -84,7 +109,7 @@ mod tests {
     #[test]
     fn starts_as_the_window_and_ends_as_the_icon() {
         for (t, want) in [(0.0, WINDOW), (1.0, ICON)] {
-            let all: Vec<Row> = rows(WINDOW, ICON, t, 40).collect();
+            let all: Vec<Row> = rows(WINDOW, ICON, t, 40);
             assert_eq!((all[0].to[1], all[39].to[3]), (want[1], want[3]));
             assert!(all.iter().all(|r| (r.to[0], r.to[2]) == (want[0], want[2])), "{t}");
         }
@@ -112,22 +137,24 @@ mod tests {
 
     #[test]
     fn one_row_is_the_whole_window_shrinking() {
-        let at = |t| rows(WINDOW, ICON, t, 1).next().unwrap();
+        let at = |t| rows(WINDOW, ICON, t, 1)[0];
         assert_eq!((at(0.0).to, at(1.0).to, at(0.4).from), (WINDOW, ICON, (0.0, 1.0)));
     }
 
     #[test]
     fn the_count_fits_the_computer() {
-        let after = |work, late| (0..12).fold(FIRST, |n, _| next_count(n, work, late));
-        assert_eq!(
-            (after(0.5, 0.0), after(2.0, 0.08), after(9.0, 0.0), after(0.5, 0.6)),
-            (MOST, FIRST, 1, 1)
-        );
+        // `cost` is the time one row takes.
+        let after = |cost: f32, late| (0..20).fold(FIRST, |n, _| next_count(n, cost * n as f32, late));
+        assert_eq!(after(0.01, 0.0), MOST);
+        assert!((50..=60).contains(&after(0.07, 0.3)), "{}", after(0.07, 0.3));
+        assert_eq!(after(1.0, 0.0), 1);
+        // One bad moment does not cost the effect.
+        assert!(next_count(FIRST, 6.0, 1.0) > 12);
     }
 
     #[test]
     fn only_goes_down() {
-        let top = |t| rows(WINDOW, ICON, t, 10).next().unwrap().to[1];
+        let top = |t| rows(WINDOW, ICON, t, 10)[0].to[1];
         assert!((1..=50).all(|i| top(i as f32 / 50.0) >= top((i - 1) as f32 / 50.0)));
     }
 }

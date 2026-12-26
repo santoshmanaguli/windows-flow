@@ -36,7 +36,14 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
 }
 
 /// Would Alt+Tab show this window?
-fn is_app_window(h: HWND) -> bool {
+/// Is this the desktop itself, with its icons?
+pub fn is_desktop(h: HWND) -> bool {
+    let mut name = [0u16; 16];
+    let n = unsafe { GetClassNameW(h, &mut name) };
+    matches!(from_wide(&name[..n.max(0) as usize]).as_str(), "Progman" | "WorkerW")
+}
+
+pub fn is_app_window(h: HWND) -> bool {
     unsafe {
         if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 {
             return false;
@@ -55,6 +62,16 @@ fn is_app_window(h: HWND) -> bool {
 }
 
 /// All programs with windows, front window first.
+/// All windows of programs that can be seen, from the front to the back.
+pub fn shown() -> Vec<HWND> {
+    let mut all: Vec<HWND> = Vec::with_capacity(256);
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
+        all.retain(|h| !IsIconic(*h).as_bool() && is_app_window(*h));
+    }
+    all
+}
+
 pub fn running() -> Vec<Running> {
     let mut all: Vec<HWND> = Vec::with_capacity(256);
     unsafe {
@@ -303,6 +320,18 @@ pub fn half(h: HWND, right: bool) {
         let (l, t) = (l - (seen.left - outer.left), w.top - (seen.top - outer.top));
         let (r, b) = (r + outer.right - seen.right, w.bottom + outer.bottom - seen.bottom);
         let _ = SetWindowPos(h, None, l, t, r - l, b - t, SWP_NOZORDER | SWP_ASYNCWINDOWPOS);
+    }
+}
+
+/// End the program of this window without asking it.
+pub fn kill(h: HWND) {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+            let _ = TerminateProcess(p, 1);
+            let _ = CloseHandle(p);
+        }
     }
 }
 

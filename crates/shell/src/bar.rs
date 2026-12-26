@@ -187,6 +187,9 @@ impl Bar {
         let app = cx.text.get(&self.app, size, true, 420.0 * f);
         let window = cx.text.get("Window", size, false, 200.0 * f);
 
+        let level = self.status.battery.filter(|_| cx.cfg.battery_percent);
+        let percent = level.map(|b| cx.text.get(&format!("{b}%"), size, false, 80.0 * f));
+
         let mut parts = Vec::new();
         let slot = |x: f32, w: f32| Rect::new(x, 2.5 * f, w, h - 5.0 * f);
         let mut x = 10.0 * f;
@@ -209,7 +212,7 @@ impl Bar {
             (Part::Controls, 34.0 * f),
             (Part::Search, 34.0 * f),
             (Part::Net, 36.0 * f),
-            (Part::Battery, 44.0 * f),
+            (Part::Battery, 44.0 * f + percent.as_ref().map_or(0.0, |p| p.w as f32 + 4.0 * f)),
         ] {
             if p != Part::Battery || self.status.battery.is_some() {
                 x -= width;
@@ -241,14 +244,20 @@ impl Bar {
             let o = (r.x + r.w / 2.0, mid);
             match p {
                 Part::Logo => {
-                    let own = Rect::new(o.0 - 9.0 * f, o.1 - 9.0 * f, 18.0 * f, 18.0 * f);
+                    let own = Rect::new(o.0 - 7.5 * f, o.1 - 7.5 * f, 15.0 * f, 15.0 * f);
                     if !cx.draw_mark(&mut c, own) {
                         logo(&mut c, o, 15.0 * f, ink);
                     }
                 }
                 Part::App => c.mask(&app, r.x + 10.0 * f, mid - app.h as f32 / 2.0, ink),
                 Part::Window => c.mask(&window, r.x + 10.0 * f, mid - window.h as f32 / 2.0, ink),
-                Part::Battery => glyph::battery(&mut c, o, f, s.battery.unwrap_or(0), s.charging, ink),
+                Part::Battery => {
+                    if let Some(p) = &percent {
+                        c.mask(p, r.x + 9.0 * f, mid - p.h as f32 / 2.0, ink);
+                    }
+                    let o = (r.right() - 22.0 * f, o.1);
+                    glyph::battery(&mut c, o, f, s.battery.unwrap_or(0), s.charging, ink)
+                }
                 Part::Net => glyph::net(&mut c, o, f, s.net, ink),
                 Part::Search => glyph::lens(&mut c, o, f, ink),
                 Part::Controls => glyph::switches(&mut c, o, f, ink),
@@ -366,6 +375,10 @@ impl Bar {
                     .act(Act::Minimize, "Minimise")
                     .act(Act::Zoom, "Maximise")
                     .line()
+                    .act(Act::MissionControl, "Mission Control")
+                    .hint("Ctrl+Win+Up")
+                    .act(Act::Expose, "Show All Windows of This App")
+                    .line()
                     .act(Act::LeftHalf, "Move to Left Half")
                     .hint("Win+Left")
                     .act(Act::RightHalf, "Move to Right Half")
@@ -397,6 +410,10 @@ impl Bar {
             .line()
             .act(Act::Settings, "Windows Flow Settings\u{2026}")
             .act(Act::SystemSettings, "Windows Settings\u{2026}")
+            .act(Act::Store, "Microsoft Store\u{2026}")
+            .line()
+            .act(Act::RecentItems, "Recent Items\u{2026}")
+            .act(Act::ForceQuit, "Force Quit\u{2026}")
             .line()
             .act(Act::Sleep, "Sleep")
             .act(Act::Restart, "Restart\u{2026}")
@@ -404,6 +421,7 @@ impl Bar {
             .line()
             .act(Act::Lock, "Lock Screen")
             .hint("Win+L")
+            .act(Act::LogOut, "Log Out\u{2026}")
             .line()
             .act(Act::Quit, "Quit Windows Flow"),
         };

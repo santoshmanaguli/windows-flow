@@ -107,6 +107,9 @@ impl Finder {
         })
     }
 
+    pub fn apps(&self) -> Vec<Entry> {
+        self.apps.clone()
+    }
     pub fn set_apps(&mut self, a: Vec<Entry>) {
         self.apps = a;
         self.find();
@@ -497,20 +500,7 @@ impl Finder {
 
 /// Open the clipboard history of Windows, as Win+V does.
 fn clipboard_history() {
-    let key = |k: VIRTUAL_KEY, up: bool| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: k,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
-                ..Default::default()
-            },
-        },
-    };
-    let keys = [key(VK_LWIN, false), key(VK_V, false), key(VK_V, true), key(VK_LWIN, true)];
-    unsafe {
-        SendInput(&keys, size_of::<INPUT>() as i32);
-    }
+    crate::win::press(&[VK_LWIN, VK_V]);
 }
 
 fn copy(owner: HWND, text: &str) {

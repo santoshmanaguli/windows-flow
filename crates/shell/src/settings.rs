@@ -8,7 +8,7 @@ use crate::{
     update::{self, VERSION},
 };
 use flow_core::{
-    config::{ICON_MAX, ICON_MIN},
+    config::{Look, ICON_MAX, ICON_MIN, WAVE},
     motion::Spring,
 };
 use flow_paint::{Canvas, Color, Rect};
@@ -33,11 +33,17 @@ enum Tab {
     Dock,
     Bar,
     Windows,
+    Corners,
     General,
 }
 
-const TABS: [(Tab, &str); 4] =
-    [(Tab::Dock, "Dock"), (Tab::Bar, "Menu Bar"), (Tab::Windows, "Windows"), (Tab::General, "General")];
+const TABS: [(Tab, &str); 5] = [
+    (Tab::Dock, "Dock"),
+    (Tab::Bar, "Menu Bar"),
+    (Tab::Windows, "Windows"),
+    (Tab::Corners, "Hot Corners"),
+    (Tab::General, "General"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Slide {
@@ -49,7 +55,8 @@ enum Control {
     Switch(Act, bool),
     /// Where it stands from 0 to 1, and in words.
     Slider(Slide, f32, String),
-    Buttons(Vec<(Act, &'static str)>),
+    /// With what they say, and whether they are the choice that holds now.
+    Buttons(Vec<(Act, &'static str, bool)>),
 }
 
 struct Row {
@@ -82,8 +89,10 @@ pub struct Settings {
 
 impl Settings {
     pub fn new() -> Result<Self> {
+        let sheet = Sheet::new(w!("Windows Flow Settings"), Material::Thick)?;
+        sheet.surf.as_program();
         Ok(Self {
-            sheet: Sheet::new(w!("Windows Flow Settings"), Material::Thick)?,
+            sheet,
             tab: Tab::Dock,
             hot: None,
             held: None,
@@ -151,10 +160,12 @@ impl Settings {
                 ]
             }
             Tab::Bar => {
-                let mut pictures = vec![(Act::ChooseMark, "Choose\u{2026}")];
-                if c.mark.is_some() {
-                    pictures.push((Act::WaveMark, "Use Wave"));
-                }
+                let wave = c.mark.as_deref() == Some(WAVE);
+                let pictures = vec![
+                    (Act::WindowsMark, "Windows", c.mark.is_none()),
+                    (Act::WaveMark, "Wave", wave),
+                    (Act::ChooseMark, "Choose\u{2026}", c.mark.is_some() && !wave),
+                ];
                 vec![
                     switch(
                         "Show menu bar",
@@ -163,11 +174,8 @@ impl Settings {
                         c.menu_bar,
                     ),
                     switch("24-hour clock", "", Act::Clock24, c.clock_24h),
-                    Row {
-                        label: "Corner picture",
-                        note: "In place of the wave".into(),
-                        control: Control::Buttons(pictures),
-                    },
+                    switch("Battery percentage", "", Act::BatteryPercent, c.battery_percent),
+                    Row { label: "Corner picture", note: String::new(), control: Control::Buttons(pictures) },
                 ]
             }
             Tab::Windows => vec![
@@ -183,13 +191,31 @@ impl Settings {
                     Act::HideTaskbar,
                     c.hide_taskbar,
                 ),
-                switch("Dark mode", "For Windows and all apps", Act::Dark, cx.dark),
+                Row {
+                    label: "Appearance",
+                    note: "Automatic: as Windows is".into(),
+                    control: Control::Buttons(vec![
+                        (Act::LookAuto, "Automatic", c.look == Look::Auto),
+                        (Act::LookLight, "Light", c.look == Look::Light),
+                        (Act::LookDark, "Dark", c.look == Look::Dark),
+                    ]),
+                },
                 Row {
                     label: "Everything else",
                     note: "Display, sound, network, accounts".into(),
-                    control: Control::Buttons(vec![(Act::SystemSettings, "Windows Settings\u{2026}")]),
+                    control: Control::Buttons(vec![(Act::SystemSettings, "Windows Settings\u{2026}", false)]),
                 },
             ],
+            Tab::Corners => {
+                let names = ["Top left", "Top right", "Bottom left", "Bottom right"];
+                let acts = [Act::Corner0, Act::Corner1, Act::Corner2, Act::Corner3];
+                let row = |i: usize| Row {
+                    label: names[i],
+                    note: if i == 0 { "Click a button to change what it does".into() } else { String::new() },
+                    control: Control::Buttons(vec![(acts[i], c.corners[i].label(), false)]),
+                };
+                (0..4).map(row).collect()
+            }
             Tab::General => {
                 let mut all = vec![
                     switch("Open at login", "", Act::Login, self.login),
@@ -209,9 +235,9 @@ impl Settings {
                     ));
                 }
                 let mut last =
-                    vec![(Act::Reset, if self.sure { "Click Again to Reset" } else { "Reset All" })];
+                    vec![(Act::Reset, if self.sure { "Click Again to Reset" } else { "Reset All" }, false)];
                 if update::possible() {
-                    last.push((Act::CheckUpdate, "Check for Updates"));
+                    last.push((Act::CheckUpdate, "Check for Updates", false));
                 }
                 all.push(Row {
                     label: "Windows Flow",
@@ -255,7 +281,7 @@ impl Settings {
                 }
                 Control::Buttons(b) => {
                     let mut x = r.right() - 12.0 * f;
-                    for (a, text) in b.iter().rev() {
+                    for (a, text, _) in b.iter().rev() {
                         let w = cx.text.get(text, 13.0 * f, false, 260.0 * f).w as f32 + 24.0 * f;
                         x -= w;
                         all.push((Part::Button(*a), Rect::new(x, mid - 14.0 * f, w, 28.0 * f)));
@@ -481,6 +507,11 @@ impl Settings {
                                 c.rrect(Rect { h: 3.6 * f, ..r }, 1.8 * f, tone);
                             }
                             Tab::Windows => glyph::sheets(c, at, f * 0.85, tone),
+                            Tab::Corners => {
+                                let r = Rect::new(at.0 - 7.5 * f, at.1 - 6.0 * f, 15.0 * f, 12.0 * f);
+                                c.outline(r, 2.8 * f, 1.3 * f, tone);
+                                c.circle((r.right() - 3.4 * f, r.y + 3.4 * f), 2.0 * f, tone);
+                            }
                             Tab::General => glyph::switches(c, at, f, tone),
                         }
                         let name = TABS.iter().find(|q| q.0 == *t).map_or("", |q| q.1);
@@ -494,16 +525,18 @@ impl Settings {
                     }
                     Part::Button(a) => {
                         let text = rows.iter().find_map(|r| match &r.control {
-                            Control::Buttons(b) => b.iter().find(|b| b.0 == *a).map(|b| b.1),
+                            Control::Buttons(b) => b.iter().find(|b| b.0 == *a).map(|b| (b.1, b.2)),
                             _ => None,
                         });
                         let warn = *a == Act::Reset && sure;
-                        let (fill, tone) = match warn {
-                            true => (Color::rgb(0xff3b30), Color::WHITE),
-                            false => (ink.alpha(if over { 0.16 } else { 0.10 }), ink),
+                        let (text, on) = text.unwrap_or_default();
+                        let (fill, tone) = match (warn, on) {
+                            (true, _) => (Color::rgb(0xff3b30), Color::WHITE),
+                            (_, true) => (BLUE, Color::WHITE),
+                            _ => (ink.alpha(if over { 0.16 } else { 0.10 }), ink),
                         };
                         c.rrect(*r, 8.0 * f, fill);
-                        let m = cx.text.get(text.unwrap_or(""), 13.0 * f, false, r.w);
+                        let m = cx.text.get(text, 13.0 * f, false, r.w);
                         c.mask(&m, o.0 - m.w as f32 / 2.0, o.1 - m.h as f32 / 2.0, tone);
                     }
                     Part::Head | Part::Slider(_) => {}

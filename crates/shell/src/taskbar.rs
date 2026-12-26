@@ -22,7 +22,7 @@ use windows::{
 
 const NOTE: &str = "taskbar-hidden";
 
-fn bars() -> Vec<HWND> {
+pub fn bars() -> Vec<HWND> {
     let mut all = Vec::new();
     for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
         let mut last = None;
@@ -53,6 +53,14 @@ static HIDING: AtomicBool = AtomicBool::new(false);
 static MAIN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 /// Hide the taskbar. Does nothing unless a guard is running.
+/// Where the taskbar of the main screen is, if it can be seen.
+pub fn place() -> Option<RECT> {
+    let bar = *bars().first()?;
+    let mut r = RECT::default();
+    let there = unsafe { IsWindowVisible(bar).as_bool() && GetWindowRect(bar, &mut r).is_ok() };
+    (there && !HIDING.load(Ordering::Relaxed)).then_some(r)
+}
+
 pub fn hide() {
     if !HIDING.load(Ordering::Relaxed) {
         if !store::write(NOTE, &format!("{} {}", std::process::id(), state(None))) {

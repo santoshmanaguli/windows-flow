@@ -25,6 +25,8 @@ public static class U {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
   [DllImport("user32.dll")] public static extern bool EnumWindows(E f, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", EntryPoint="SystemParametersInfoW")] public static extern bool Pv(uint a, uint b, IntPtr c, uint d);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);
   [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, int[] c, uint d);
 }
 "@
@@ -65,9 +67,24 @@ function Press([byte[]]$keys) { foreach ($k in $keys) { Key $k; Start-Sleep -Mil
 function Rect($h) { $r = New-Object U+R; [U]::GetWindowRect($h, [ref]$r) | Out-Null; $r }
 function Ours($title) { [U]::FindWindow("WindowsFlowWindow", $title) }
 function Main-Window($p) { for ($i = 0; $i -lt 40; $i++) { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { return $p.MainWindowHandle }; Start-Sleep -Milliseconds 250 }; throw "no window" }
+# Animations are off on servers. On, as on people's computers.
+function Animations-On { [U]::Pv(0x1043, 0, [IntPtr]1, 3) | Out-Null; [U]::SystemParametersInfo(0x49, 8, [int[]](8, 1), 3) | Out-Null }
+# Switch Windows between light and dark, as its settings do.
+function Light($on) {
+  $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+  "AppsUseLightTheme", "SystemUsesLightTheme" | ForEach-Object { Set-ItemProperty $k $_ ([int]$on) -Type DWord }
+  $r = [IntPtr]::Zero
+  [U]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [IntPtr]::Zero, "ImmersiveColorSet", 2, 2000, [ref]$r) | Out-Null
+}
+# How bright the screen is at one place, 0 to 1.
+function Bright($x, $y) {
+  $b = New-Object System.Drawing.Bitmap 1, 1; $g = [System.Drawing.Graphics]::FromImage($b)
+  $g.CopyFromScreen($x, $y, 0, 0, $b.Size); $g.Dispose(); $c = $b.GetPixel(0, 0).GetBrightness(); $b.Dispose(); $c
+}
 function Animation { $a = [int[]](8, 0); [U]::SystemParametersInfo(0x48, 8, $a, 0) | Out-Null; $a[1] }
 
 Say "$((Get-CimInstance Win32_OperatingSystem).Caption), session $((Get-Process -Id $PID).SessionId), screen $([System.Windows.Forms.SystemInformation]::VirtualScreen.Size)"
+Animations-On
 Say "display: $((Get-CimInstance Win32_VideoController).Name -join ', '); minimise animation of Windows: $(Animation)"
 . "$PSScriptRoot\scenes.ps1"
 Get-ChildItem $data -ErrorAction SilentlyContinue | Where-Object Extension -eq ".txt" | Copy-Item -Destination $Out

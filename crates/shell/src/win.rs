@@ -18,8 +18,7 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::{
-                KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
-                RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE,
+                KeyboardAndMouse::*, RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE,
             },
             WindowsAndMessaging::*,
         },
@@ -50,13 +49,25 @@ pub enum Event {
     /// While watched: the pointer came to the top (1) or bottom (2) of the screen, or
     /// left both (0).
     Border(u8),
+    /// The pointer is in this corner of the screen, or in none.
+    Corner(Option<usize>),
+    /// The program of this window asks for attention.
+    Attention(HWND),
+    /// Alt+F4 on one of ours.
+    Close(HWND),
+    /// This window was maximised, or no longer is.
+    Zoomed(HWND),
     /// This window was minimised.
     Minimised(HWND),
     /// This window is back from being minimised.
     Restored(HWND),
     /// Bring this window to the front, out of its icon if it is there.
     Focus(HWND),
-    Hotkey,
+    Hotkey(i32),
+    /// Do this, chosen where only the dock knows of it.
+    Act(crate::cx::Act),
+    /// Show all windows of the program that this one belongs to.
+    Expose(HWND),
     Timer(usize),
     Wake,
     EdgeMoved,
@@ -68,10 +79,10 @@ pub enum Event {
 }
 
 thread_local! {
-    /// Top and bottom row that count as the border, and where the pointer was last.
-    static WATCH: RefCell<(i32, i32, u8)> = const { RefCell::new((0, 0, 0)) };
+    static WATCH: RefCell<Watch> = RefCell::default();
     static RESIZING: Cell<bool> = const { Cell::new(false) };
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
+    static SHELL_HOOK: u32 = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
     static TASKBAR_CREATED: u32 = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
 }
 
@@ -91,32 +102,82 @@ pub fn push(e: Event) {
 /// Timer: the mouse has stopped.
 const STILL: usize = 100;
 
+#[derive(Clone, Copy, Default)]
+struct Watch {
+    screen: RECT,
+    borders: bool,
+    corners: bool,
+    border: u8,
+    corner: Option<usize>,
+}
+
 fn check_border() {
-    WATCH.with_borrow_mut(|(top, bottom, last)| {
+    WATCH.with_borrow_mut(|w| {
         let mut p = POINT::default();
         let _ = unsafe { GetCursorPos(&mut p) };
-        let now = if p.y <= *top { 1 } else { 2 * (p.y >= *bottom) as u8 };
-        if now != *last {
-            *last = now;
-            push(Event::Border(now));
+        let s = w.screen;
+        if w.borders {
+            let now = if p.y <= s.top { 1 } else { 2 * (p.y >= s.bottom - 2) as u8 };
+            if now != w.border {
+                w.border = now;
+                push(Event::Border(now));
+            }
+        }
+        if w.corners {
+            let (left, right) = (p.x <= s.left, p.x >= s.right - 1);
+            let (top, bottom) = (p.y <= s.top, p.y >= s.bottom - 1);
+            let now = ((left || right) && (top || bottom)).then_some(bottom as usize * 2 + right as usize);
+            if now != w.corner {
+                w.corner = now;
+                push(Event::Corner(now));
+            }
         }
     });
 }
 
-/// Tell of the pointer at the borders of `screen`, whichever window it is over. No window
-/// of ours lies there, so everything at the border stays clickable.
-pub fn watch_border(hwnd: HWND, screen: Option<RECT>) {
-    if let Some(s) = screen {
-        WATCH.set((s.top, s.bottom - 2, 0));
+/// Tell of the pointer at the borders or in the corners of `screen`, whichever window it is
+/// over. No window of ours lies there, so everything stays clickable. Costs a wake-up for
+/// every step of the mouse, so only while it is needed.
+pub fn watch_mouse(hwnd: HWND, screen: RECT, borders: bool, corners: bool) {
+    let old = WATCH.with_borrow(|w| *w);
+    let on = borders || corners;
+    WATCH.set(Watch {
+        screen,
+        borders,
+        corners,
+        border: if borders { old.border } else { 0 },
+        corner: old.corner,
+    });
+    if on == (old.borders || old.corners) {
+        return;
     }
     let mouse = RAWINPUTDEVICE {
         usUsagePage: 1,
         usUsage: 2,
-        dwFlags: if screen.is_some() { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
-        hwndTarget: if screen.is_some() { hwnd } else { HWND::default() },
+        dwFlags: if on { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if on { hwnd } else { HWND::default() },
     };
     unsafe {
         let _ = RegisterRawInputDevices(&[mouse], size_of::<RAWINPUTDEVICE>() as u32);
+    }
+}
+
+/// Press these keys together, for things only Windows' own shortcuts can do.
+pub fn press(keys: &[VIRTUAL_KEY]) {
+    let key = |k: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: k,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                ..Default::default()
+            },
+        },
+    };
+    let down = keys.iter().map(|k| key(*k, false));
+    let all: Vec<INPUT> = down.chain(keys.iter().rev().map(|k| key(*k, true))).collect();
+    unsafe {
+        SendInput(&all, size_of::<INPUT>() as i32);
     }
 }
 
@@ -181,7 +242,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             return DefWindowProcW(h, msg, wp, lp);
         }
         WM_KILLFOCUS => push(Event::Blur(h)),
-        WM_HOTKEY => push(Event::Hotkey),
+        WM_HOTKEY => push(Event::Hotkey(wp.0 as i32)),
         WM_TIMER if wp.0 == STILL => {
             let _ = KillTimer(Some(h), STILL);
             check_border();
@@ -201,11 +262,18 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         // Our own bars change the work area; that is not a new look.
         WM_SETTINGCHANGE if wp.0 as u32 == SPI_SETWORKAREA.0 => push(Event::EdgeMoved),
         WM_SETTINGCHANGE => push(Event::Look),
-        WM_ASK_QUIT | WM_CLOSE => push(Event::Quit),
+        WM_CLOSE => push(Event::Close(h)),
+        WM_ASK_QUIT => push(Event::Quit),
         WM_ENDSESSION if wp.0 != 0 => crate::taskbar::restore(),
         WM_SETCURSOR => {
             let _ = SetCursor(LoadCursorW(None, if RESIZING.get() { IDC_SIZENS } else { IDC_ARROW }).ok());
             return LRESULT(1);
+        }
+        _ if msg == SHELL_HOOK.with(|m| *m) => {
+            // HSHELL_FLASH
+            if wp.0 == 0x8006 {
+                push(Event::Attention(HWND(lp.0 as *mut _)));
+            }
         }
         _ if msg == TASKBAR_CREATED.with(|m| *m) => push(Event::TaskbarCreated),
         _ => return DefWindowProcW(h, msg, wp, lp),
@@ -275,6 +343,30 @@ impl Surface {
         }
     }
 
+    /// Be a window like those of other programs: others can cover it, and Alt+Tab knows it.
+    pub fn as_program(&self) {
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
+            let style = style & !WS_EX_TOOLWINDOW.0 | WS_EX_APPWINDOW.0;
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style as isize);
+            let same = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = SetWindowPos(self.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, same);
+            if let Ok(module) = GetModuleHandleW(None) {
+                // The number winresource gives the program icon.
+                if let Ok(icon) = LoadIconW(Some(module.into()), PCWSTR(1 as *const u16)) {
+                    for size in [ICON_SMALL, ICON_BIG] {
+                        let _ = SendMessageW(
+                            self.hwnd,
+                            WM_SETICON,
+                            Some(WPARAM(size as usize)),
+                            Some(LPARAM(icon.0 as isize)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     pub fn resize(&mut self, w: i32, h: i32) {
         let (w, h) = (w.clamp(1, 16384), h.clamp(1, 4096));
         if (w, h) == (self.w, self.h) {
@@ -300,6 +392,15 @@ impl Surface {
                 let _ = DeleteObject(self.bitmap.into());
             }
             (self.bitmap, self.bits, self.w, self.h) = (bitmap, bits.cast(), w, h);
+        }
+    }
+
+    /// One colour all over, without a bitmap. For stages that are covered with pictures.
+    pub fn solid(&mut self, area: RECT) {
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        unsafe {
+            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);
+            let _ = SetWindowPos(self.hwnd, None, area.left, area.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
 

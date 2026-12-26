@@ -1,42 +1,55 @@
-//! Windows flow into their dock icon when minimised, and out of it when opened.
+//! Windows flow into their dock icon when minimised, and out of it when opened; they grow
+//! and shrink when maximised and restored.
 //!
-//! The compositor (DWM) can show a live, scaled picture of any window inside a window of
-//! ours, drawn by the graphics card, also while that window is minimised. One such
-//! picture per row of the window, each a little narrower and lower than the last, gives
-//! the funnel. No pixel of another program is ever copied or read.
+//! The window is shown as many pictures (see `stage`), one per row, each a little narrower
+//! and lower than the last. That gives the funnel.
 //!
-//! Windows has its own minimise animation, which would run at the same time. It is
-//! switched off while we run, for this session only, and given back like the taskbar.
+//! Windows tells us of most of this when it has already happened. So the moving window is
+//! shown on a stage that looks like the desktop without it, until it has arrived.
+//!
+//! Windows has its own animation, which would run at the same time. It is switched off
+//! while we run, for this session only, and given back like the taskbar.
 
-use crate::{apps, store, taskbar, win::Surface};
-use flow_core::genie::{next_count, opacity, rows, Area, FIRST};
-use std::{collections::HashMap, time::Instant};
-use windows::{
-    core::w,
-    Win32::{
-        Foundation::*,
-        Graphics::{Dwm::*, Gdi::*},
-        UI::WindowsAndMessaging::*,
-    },
+use crate::{
+    apps,
+    stage::{frame, moved, Picture, Stage},
+    store, taskbar,
 };
+use flow_core::genie::{between, next_count, opacity, rows, Area, FIRST};
+use std::{collections::HashMap, time::Instant};
+use windows::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
-/// Seconds to go in and to come out.
+/// Seconds to go in, to come out, and to change size.
 const IN: f32 = 0.42;
 const OUT: f32 = 0.36;
+const ZOOM: f32 = 0.32;
 /// More at the same time would only be a mess.
 const MOST: usize = 4;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// Into the icon.
+    In,
+    /// Out of the icon; the real window is opened at the end.
+    Out,
+    /// Out of the icon; the real window is open already, behind the stage.
+    Back,
+    /// From one place to another.
+    Zoom,
+}
+
 struct Run {
     window: HWND,
-    surf: Surface,
-    pictures: Vec<isize>,
+    stage: Stage,
+    pictures: Vec<Picture>,
     /// Size of the picture DWM has of the window.
     source: SIZE,
     from: Area,
-    icon: Area,
-    /// 0 is the whole window, 1 is inside the icon.
+    /// The icon, or the new place.
+    to: Area,
+    /// 0 is the whole window, 1 is inside the icon or at the new place.
     t: f32,
-    opening: bool,
+    way: Way,
     /// Open, and waiting this long for the real window to show itself.
     waiting: Option<f32>,
     frames: Frames,
@@ -54,19 +67,26 @@ struct Frames {
 #[derive(Default)]
 pub struct Genie {
     runs: Vec<Run>,
-    /// Where windows were last seen; a minimised window no longer knows.
-    places: HashMap<isize, RECT>,
+    /// Where windows were last seen, with and without their invisible borders. A minimised
+    /// window no longer knows.
+    places: HashMap<isize, Place>,
     /// Rows for the next animation. None until the first one.
     count: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct Place {
+    seen: RECT,
+    zoomed: bool,
 }
 
 impl Genie {
     /// Remember where this window is.
     pub fn saw(&mut self, h: HWND) {
-        let mut r = RECT::default();
         unsafe {
-            if !IsIconic(h).as_bool() && GetWindowRect(h, &mut r).is_ok() {
-                self.places.insert(h.0 as isize, r);
+            if !IsIconic(h).as_bool() && IsWindow(Some(h)).as_bool() {
+                let place = Place { seen: frame(h), zoomed: IsZoomed(h).as_bool() };
+                self.places.insert(h.0 as isize, place);
             }
         }
     }
@@ -83,42 +103,65 @@ impl Genie {
     }
 
     /// The window was just minimised. `icon` is where it lives in the dock.
-    pub fn close(&mut self, h: HWND, icon: RECT, below: HWND) {
+    pub fn close(&mut self, h: HWND, icon: RECT, ours: &[HWND]) {
         self.runs.retain(|r| r.window != h);
-        self.start(h, icon, below, false);
+        self.start(h, Some(icon), ours, Way::In);
     }
 
     /// Bring a minimised window out of its icon. False if it has to come without.
-    pub fn open(&mut self, h: HWND, icon: RECT, below: HWND) -> bool {
+    pub fn open(&mut self, h: HWND, icon: RECT, ours: &[HWND]) -> bool {
         // On its way in: turn round.
         if let Some(r) = self.runs.iter_mut().find(|r| r.window == h) {
-            r.opening = true;
+            if r.way == Way::In {
+                r.way = Way::Out;
+            }
             return true;
         }
-        self.start(h, icon, below, true)
+        self.start(h, Some(icon), ours, Way::Out)
     }
 
     /// The window came back by another way, as Alt+Tab.
-    pub fn came_back(&mut self, h: HWND) {
-        self.runs.retain(|r| r.window != h || r.waiting.is_some());
+    pub fn came_back(&mut self, h: HWND, icon: Option<RECT>, ours: &[HWND]) {
+        if self.runs.iter().any(|r| r.window == h && r.way == Way::Out) {
+            return;
+        }
+        self.runs.retain(|r| r.window != h);
+        if icon.is_some() {
+            self.start(h, icon, ours, Way::Back);
+        }
     }
 
-    fn start(&mut self, h: HWND, icon: RECT, below: HWND, opening: bool) -> bool {
-        let Some(place) = self.places.get(&(h.0 as isize)).copied().or_else(|| usual_place(h)) else {
-            return false;
-        };
+    /// The window moved, and not by hand. If it was maximised or the opposite, show it growing.
+    pub fn resized(&mut self, h: HWND, ours: &[HWND]) {
+        let Some(old) = self.places.get(&(h.0 as isize)).copied() else { return };
+        let now = unsafe { IsZoomed(h).as_bool() && !IsIconic(h).as_bool() };
+        if now == old.zoomed || unsafe { IsIconic(h).as_bool() } {
+            return;
+        }
+        self.saw(h);
+        // Pulled off the top by its title: it is in the hand already.
+        let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let held = unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(h, None), &mut gui) }.is_ok()
+            && gui.flags.contains(GUI_INMOVESIZE);
+        if held {
+            return;
+        }
+        if !self.runs.iter().any(|r| r.window == h) {
+            // `start` begins at the old place.
+            self.start(h, Some(old.seen), ours, Way::Zoom);
+        }
+    }
+
+    fn start(&mut self, h: HWND, other: Option<RECT>, ours: &[HWND], way: Way) -> bool {
+        let place = self.places.get(&(h.0 as isize)).map(|p| p.seen).or_else(|| usual_place(h));
+        let (Some(place), Some(other)) = (place, other) else { return false };
         if self.runs.len() >= MOST {
             return false;
         }
-        let count = *self.count.get_or_insert_with(known_count);
-        let Some(mut run) = Run::new(h, place, icon, opening, count) else { return false };
+        let count = if way == Way::Zoom { 1 } else { *self.count.get_or_insert_with(known_count) };
+        let Some(mut run) = Run::new(h, place, other, way, count) else { return false };
         run.draw();
-        unsafe {
-            // Under the dock, so that the window ends behind its icon.
-            let same = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            let _ = SetWindowPos(run.surf.hwnd, Some(below), 0, 0, 0, 0, same);
-        }
-        run.surf.show(true);
+        run.stage.show(ours);
         self.runs.push(run);
         true
     }
@@ -127,9 +170,11 @@ impl Genie {
     pub fn step(&mut self, dt: f32, late: bool) -> bool {
         let alone = self.runs.len() == 1;
         let mut went = None;
+        // On a slow computer rather a little longer than in leaps.
+        let dt = dt.min(1.0 / 28.0);
         self.runs.retain_mut(|r| {
             let more = r.step(dt, late);
-            if !more && alone && r.frames.all > 8 {
+            if !more && alone && r.frames.all > 8 && r.way != Way::Zoom {
                 went = Some((r.pictures.len(), r.frames));
             }
             more
@@ -150,64 +195,58 @@ impl Genie {
     }
 }
 
+fn screen_of(r: &RECT) -> RECT {
+    let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mut m);
+    }
+    m.rcMonitor
+}
+
+/// The screen without the taskbar, which would blink if a stage covered it.
+fn free_area(mut s: RECT) -> RECT {
+    if let Some(b) = taskbar::place() {
+        let on_it = b.left >= s.left && b.right <= s.right && b.top < s.bottom && b.bottom > s.top;
+        if on_it && b.top > s.top + (s.bottom - s.top) / 2 {
+            s.bottom = b.top;
+        }
+    }
+    s
+}
+
 impl Run {
-    fn new(h: HWND, place: RECT, icon: RECT, opening: bool, count: usize) -> Option<Self> {
-        let mut surf = Surface::new(w!("Windows Flow Window"), false).ok()?;
-        let (w, high) = (place.right - place.left, place.bottom - place.top);
-        let first = unsafe { DwmRegisterThumbnail(surf.hwnd, h) }.ok()?;
-        let mut pictures = vec![first];
-        let source = unsafe { DwmQueryThumbnailSourceSize(first) }.unwrap_or_default();
-        store::write(
-            "genie-last.txt",
-            &format!("opening {opening}, picture {}x{}, window {w}x{high}\n", source.cx, source.cy),
-        );
+    fn new(h: HWND, place: RECT, other: RECT, way: Way, count: usize) -> Option<Self> {
+        let stage = match way {
+            Way::In | Way::Out => Stage::clear(RECT {
+                left: place.left.min(other.left),
+                top: place.top.min(other.top),
+                right: place.right.max(other.right),
+                bottom: place.bottom.max(other.bottom),
+            }),
+            Way::Back | Way::Zoom => Stage::desktop(free_area(screen_of(&place)), h),
+        }?;
+        let first = Picture::new(stage.surf.hwnd, h)?;
+        let source = first.size();
         // A window that was minimised before anyone looked has no picture of its inside.
-        let good = source.cx * 2 > w && source.cy * 2 > high && w > 0 && high > 0;
+        let (w, high) = (place.right - place.left, place.bottom - place.top);
+        if w <= 0 || high <= 0 || source.cx * 2 < w || source.cy * 2 < high {
+            return None;
+        }
+        let mut pictures = vec![first];
         let begin = Instant::now();
         // A slow computer gets fewer rows rather than a late start.
-        while good && pictures.len() < count && begin.elapsed().as_millis() < 6 {
-            match unsafe { DwmRegisterThumbnail(surf.hwnd, h) } {
-                Ok(p) => pictures.push(p),
-                Err(_) => break,
-            }
+        while pictures.len() < count && begin.elapsed().as_millis() < 8 {
+            pictures.push(Picture::new(stage.surf.hwnd, h)?);
         }
-        // The picture leaves out the invisible borders at the sides and the foot.
-        let border = ((w - source.cx) / 2).max(0);
-        let (left, top) = (place.left + border, place.top);
-        let all = RECT {
-            left: left.min(icon.left),
-            top: top.min(icon.top),
-            right: (left + source.cx).max(icon.right),
-            bottom: (top + source.cy).max(icon.bottom),
+        let area = |r: RECT| {
+            let r = moved(r, -stage.area.left, -stage.area.top);
+            [r.left as f32, r.top as f32, r.right as f32, r.bottom as f32]
         };
-        let area = |l: i32, t: i32, r: i32, b: i32| {
-            [l - all.left, t - all.top, r - all.left, b - all.top].map(|v| v as f32)
-        };
-        let from = area(left, top, left + source.cx, top + source.cy);
-        let icon = area(icon.left, icon.top, icon.right, icon.bottom);
-        if good {
-            // Clear as air, and clicks go through it.
-            unsafe {
-                let style = GetWindowLongPtrW(surf.hwnd, GWL_EXSTYLE);
-                SetWindowLongPtrW(surf.hwnd, GWL_EXSTYLE, style | WS_EX_TRANSPARENT.0 as isize);
-            }
-            surf.resize(all.right - all.left, all.bottom - all.top);
-            surf.present(all.left, all.top, 1.0);
-        }
-        let t = if opening { 1.0 } else { 0.0 };
-        let run = Self {
-            window: h,
-            surf,
-            pictures,
-            source,
-            from,
-            icon,
-            t,
-            opening,
-            waiting: None,
-            frames: Frames::default(),
-        };
-        good.then_some(run)
+        let (from, to) =
+            if way == Way::Zoom { (area(other), area(place)) } else { (area(place), area(other)) };
+        let t = if matches!(way, Way::In | Way::Zoom) { 0.0 } else { 1.0 };
+        let frames = Frames::default();
+        Some(Self { window: h, stage, pictures, source, from, to, t, way, waiting: None, frames })
     }
 
     /// False when it is over.
@@ -218,16 +257,28 @@ impl Run {
             let there = unsafe { !IsIconic(self.window).as_bool() };
             return *t < if there { 0.06 } else { 0.5 };
         }
-        self.t = if self.opening { self.t - dt / OUT } else { self.t + dt / IN }.clamp(0.0, 1.0);
-        if !self.opening && self.t >= 1.0 {
-            return false;
+        self.t = match self.way {
+            Way::In => self.t + dt / IN,
+            Way::Zoom => self.t + dt / ZOOM,
+            Way::Out | Way::Back => self.t - dt / OUT,
+        }
+        .clamp(0.0, 1.0);
+        match self.way {
+            Way::In | Way::Zoom if self.t >= 1.0 => return false,
+            Way::Back if self.t <= 0.0 => return false,
+            _ => {}
+        }
+        if self.way == Way::Zoom {
+            // The dock and the bar may still be making room for it.
+            let r = moved(frame(self.window), -self.stage.area.left, -self.stage.area.top);
+            self.to = [r.left, r.top, r.right, r.bottom].map(|v| v as f32);
         }
         let begin = Instant::now();
         self.draw();
         self.frames.all += 1;
         self.frames.late += late as u32;
         self.frames.work += begin.elapsed().as_secs_f32() * 1000.0;
-        if self.opening && self.t <= 0.0 {
+        if self.way == Way::Out && self.t <= 0.0 {
             apps::focus(self.window);
             self.waiting = Some(0.0);
         }
@@ -235,33 +286,20 @@ impl Run {
     }
 
     fn draw(&mut self) {
-        let tall = self.source.cy as f32;
-        let opacity = (opacity(self.t) * 255.0) as u8;
-        let all = rows(self.from, self.icon, self.t, self.pictures.len());
-        for (row, picture) in all.zip(&self.pictures) {
-            let [left, top, right, bottom] = row.to.map(|v| v as i32);
-            let (a, b) = ((row.from.0 * tall).round() as i32, (row.from.1 * tall).round() as i32);
-            let look = DWM_THUMBNAIL_PROPERTIES {
-                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
-                rcDestination: RECT { left, top, right, bottom },
-                rcSource: RECT { left: 0, top: a, right: self.source.cx, bottom: b.max(a + 1) },
-                opacity,
-                fVisible: (bottom > top && right > left).into(),
-                ..Default::default()
-            };
-            unsafe {
-                let _ = DwmUpdateThumbnailProperties(*picture, &look);
-            }
+        let rect = |a: Area| {
+            let [left, top, right, bottom] = a.map(|v| v as i32);
+            RECT { left, top, right, bottom }
+        };
+        if self.way == Way::Zoom {
+            return self.pictures[0].put(rect(between(self.from, self.to, self.t)), None, 1.0);
         }
-    }
-}
-
-impl Drop for Run {
-    fn drop(&mut self) {
-        for p in &self.pictures {
-            unsafe {
-                let _ = DwmUnregisterThumbnail(*p);
-            }
+        let tall = self.source.cy as f32;
+        let opacity = opacity(self.t);
+        for (row, picture) in rows(self.from, self.to, self.t, self.pictures.len()).iter().zip(&self.pictures)
+        {
+            let (a, b) = ((row.from.0 * tall).round() as i32, (row.from.1 * tall).round() as i32);
+            let part = RECT { left: 0, top: a, right: self.source.cx, bottom: b.max(a + 1) };
+            picture.put(rect(row.to), Some(part), opacity);
         }
     }
 }

@@ -19,13 +19,19 @@ mod genie;
 #[cfg(windows)]
 mod glyph;
 #[cfg(windows)]
+mod grid;
+#[cfg(windows)]
 mod menu;
+#[cfg(windows)]
+mod mission;
 #[cfg(windows)]
 mod panel;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
 mod sheet;
+#[cfg(windows)]
+mod stage;
 #[cfg(windows)]
 mod store;
 #[cfg(windows)]

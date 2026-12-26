@@ -32,6 +32,11 @@ The genie is up to 120 such pictures, each showing one row. Each animation is ti
 rows to fit the computer; a slow one moves the window in one piece. The graphics card scales them; we only say where they go. No
 pixels of other programs are read, so there is nothing to copy and nothing to leak.
 
+Coming back and maximising are different: Windows shows the window at its new place first and tells us afterwards. So a
+*stage* (`stage.rs`) is laid over the screen at once, a window of ours holding live pictures of everything as it was, and the
+movement plays on it. When it ends the stage goes, and the real window is already there. The stage leaves out the taskbar.
+Mission Control (`mission.rs`) is the same stage with every window on it.
+
 The animation of Windows itself would run at the same time. It is switched off for the session with a note, and given
 back by us or the guard.
 
@@ -60,8 +65,8 @@ comes from missed frames and waiting on slow calls, not from the last few percen
 
 **Our own painter, not Direct2D.** The dock is a small picture. Painting it on the processor takes a few milliseconds
 at most (`cargo run --release -p flow-paint --example bench`), needs no graphics memory, works the same on every
-driver, and can be tested anywhere. Windows still composites the result on the GPU. If larger surfaces come (an
-overview of all windows), those should use DirectComposition.
+driver, and can be tested anywhere. Windows still composites the result on the GPU. Large surfaces, such as
+Mission Control, are live pictures the compositor scales.
 
 **Springs in closed form.** Motion is the exact solution for the time that passed, so 60 Hz and 144 Hz look the same
 and a slow frame causes no jump.
@@ -103,6 +108,9 @@ search, nearly opaque).
 | `worker.rs` | everything slow |
 | `settings.rs` | the settings window |
 | `genie.rs` | windows flowing into icons |
+| `stage.rs`, `mission.rs` | the screen redrawn with live pictures, all windows side by side |
+| `grid.rs` | all apps, newest downloads |
 | `update.rs` | new versions |
 | `wifi.rs` | networks around, joining known ones |
 | `taskbar.rs` | hiding the taskbar, the guard, space at the screen edges |
+| `tools/try.ps1`, `scenes.ps1` | uses Windows Flow on a real desktop, checks it, takes pictures |

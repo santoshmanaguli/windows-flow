@@ -12,7 +12,7 @@ use flow_core::{
     dock::{self, Slot, Wave},
     motion::{hop, Spring},
 };
-use flow_paint::{Color, Rect};
+use flow_paint::{Canvas, Color, Rect};
 use windows::{
     core::{w, Result, PCWSTR},
     Win32::{
@@ -33,10 +33,19 @@ const REACH: f32 = 2.7;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
+    /// Opens the grid of all apps.
+    Apps,
     App,
     Line,
     Bin,
     Downloads,
+}
+
+/// A pinned icon under the pressed button.
+struct Carry {
+    target: String,
+    from: (i32, i32),
+    moving: bool,
 }
 
 struct Item {
@@ -56,6 +65,7 @@ impl Item {
     fn new(kind: Kind, target: String, cx: &mut Cx) -> Self {
         let (key, name) = match kind {
             Kind::App => (apps::resolve(&target).to_lowercase(), cx.names.get(&target)),
+            Kind::Apps => ("apps".into(), "Apps".into()),
             Kind::Bin => ("bin".into(), "Recycle Bin".into()),
             Kind::Downloads => ("downloads".into(), "Downloads".into()),
             Kind::Line => ("line".into(), String::new()),
@@ -98,6 +108,8 @@ pub struct Dock {
     pub immersive: bool,
     /// Dragging the line: where the pointer was, and the icon size then.
     resizing: Option<(i32, f32)>,
+    /// An icon that is held, and may be on its way to another place.
+    carry: Option<Carry>,
     /// What the open menu is about.
     asked: Option<(String, Vec<HWND>, bool)>,
     /// A menu is open; stay as we are.
@@ -127,6 +139,7 @@ impl Dock {
             floor: 0,
             immersive: false,
             resizing: None,
+            carry: None,
             asked: None,
             held: false,
             dirty: true,
@@ -163,7 +176,7 @@ impl Dock {
             }
         };
 
-        let mut items: Vec<Item> = Vec::new();
+        let mut items: Vec<Item> = vec![take(cx, Kind::Apps, "", Some("apps"))];
         for pin in cx.cfg.pins.clone().unwrap_or_default() {
             let mut item = take(cx, Kind::App, &pin, None);
             // Two pins of one program: the first one gets the windows.
@@ -366,6 +379,7 @@ impl Dock {
         // Dots are black on light glass and white on dark, whatever the theme.
         let spot = if self.light { Color::rgb(0x101012) } else { Color::WHITE };
         let slot = self.slot();
+        let out = self.is_out();
         let mut c = self.surf.canvas();
         c.clear();
         if hidden > 0.98 {
@@ -398,10 +412,21 @@ impl Dock {
             }
             let size = self.icon * s.width() / slot;
             let lift = i.waiting.filter(|_| !cx.calm).map_or(0.0, |t| hop(t, HOP) * self.icon * 0.42);
-            let r = Rect::new(s.center() - size / 2.0, base - size - lift, size, size);
+            let mut r = Rect::new(s.center() - size / 2.0, base - size - lift, size, size);
+            let mut show = show;
+            if self.carry.as_ref().is_some_and(|c| c.moving && i.pinned && c.target == i.target) {
+                // In the hand: with the pointer, a little above the others.
+                r.x = self.pointer.unwrap_or(s.center()) - size / 2.0;
+                r.y -= 10.0 * f;
+                show *= if out { 0.45 } else { 0.92 };
+            }
             // Keep the pointer on the dock where a grown icon is see-through.
             c.rrect(Rect::new(s.left, r.y, s.width(), base - r.y), 0.0, Color::BLACK.alpha(0.005));
-            cx.draw_icon(&mut c, &i.target, &i.name, r, show);
+            if i.kind == Kind::Apps {
+                apps_icon(&mut c, r.grow(-r.w * 0.06), show);
+            } else {
+                cx.draw_icon(&mut c, &i.target, &i.name, r, show);
+            }
             if !i.windows.is_empty() {
                 let y = glass.bottom() - glass_h * 0.076;
                 c.circle((s.center(), y), 1.9 * f, spot.alpha(0.88 * show));
@@ -492,11 +517,70 @@ impl Dock {
             unsafe {
                 SetCapture(self.surf.hwnd);
             }
+        } else if let Some(i) = self.at(x).map(|i| &self.items[i]).filter(|i| i.pinned) {
+            self.carry = Some(Carry { target: i.target.clone(), from: (x, pointer().y), moving: false });
+            unsafe {
+                SetCapture(self.surf.hwnd);
+            }
         }
+    }
+
+    /// The held icon is so far above the dock that letting go takes it out.
+    fn is_out(&self) -> bool {
+        self.carry.as_ref().is_some_and(|c| c.moving) && pointer().y < self.floor - (self.icon * 2.4) as i32
+    }
+
+    /// Take the held icon along, and let the others make way.
+    fn carry_on(&mut self, cx: &mut Cx, x: i32) -> bool {
+        let slot = self.slot();
+        let Some(c) = &mut self.carry else { return false };
+        let far = (x - c.from.0).abs().max((pointer().y - c.from.1).abs());
+        c.moving |= far as f32 > slot * 0.25;
+        if !c.moving {
+            return false;
+        }
+        let Some(from) = self.items.iter().position(|i| i.pinned && i.target == c.target) else {
+            return false;
+        };
+        let to = if x < self.slots[from].left as i32 { from.checked_sub(1) } else { Some(from + 1) };
+        if let Some(to) = to.filter(|t| self.items.get(*t).is_some_and(|i| i.pinned)) {
+            let past = (x as f32 - self.slots[to].center()) * if to > from { 1.0 } else { -1.0 };
+            let pins = cx.cfg.pins.get_or_insert_with(Vec::new);
+            let place = |t: &str| pins.iter().position(|p| p == t);
+            if let (true, Some(a), Some(b)) = (past > 0.0, place(&c.target), place(&self.items[to].target)) {
+                pins.swap(a, b);
+                self.items.swap(from, to);
+            }
+        }
+        self.pointer = Some(x as f32);
+        self.dirty = true;
+        true
+    }
+
+    /// The program of this window wants to be seen. Its icon hops, unless it is in front.
+    pub fn attention(&mut self, h: HWND) {
+        let active = self.active;
+        if let Some(i) = self.items.iter_mut().find(|i| i.windows.contains(&h) && active != Some(h)) {
+            i.waiting.get_or_insert(0.0);
+            self.dirty = true;
+        }
+    }
+
+    /// The middle of the icon for apps or downloads, and the top of the dock, on the screen.
+    pub fn spot(&self, cx: &Cx, apps: bool) -> (i32, i32) {
+        let kind = if apps { Kind::Apps } else { Kind::Downloads };
+        let n = self.items.iter().position(|i| i.kind == kind).unwrap_or(0);
+        let x = self.slots.get(n).map_or(self.surf.w as f32 / 2.0, |s| s.center());
+        let top = self.floor - (self.icon + 2.0 * self.pad(cx) + 18.0 * cx.scale) as i32;
+        (self.pos.0 + x as i32, top)
     }
 
     /// Follow the pointer while the line is dragged. Returns false when it is not.
     pub fn drag(&mut self, cx: &mut Cx) -> bool {
+        if self.carry.is_some() {
+            let x = pointer().x - self.pos.0;
+            return self.carry_on(cx, x);
+        }
         let Some((from, size)) = self.resizing else { return false };
         let by = (from - pointer().y) as f32 / cx.scale;
         let size = (size + by).round().clamp(ICON_MIN, ICON_MAX);
@@ -509,6 +593,23 @@ impl Dock {
 
     /// The button was let go. Returns true if that ended a change of size.
     pub fn drop_line(&mut self, cx: &mut Cx) -> bool {
+        let out = self.is_out();
+        if let Some(c) = self.carry.take() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            if !c.moving {
+                return false;
+            }
+            if out {
+                cx.cfg.pins.get_or_insert_with(Vec::new).retain(|p| *p != c.target);
+                win::push(Event::Timer(crate::app::REFRESH));
+            }
+            crate::store::save_config(&cx.cfg);
+            self.left();
+            self.dirty = true;
+            return true;
+        }
         if self.resizing.take().is_none() {
             return false;
         }
@@ -531,7 +632,8 @@ impl Dock {
             .filter(|_| self.hover.target > 0.5 && self.resizing.is_none())
             .and_then(|x| self.at(x as i32));
         let under = under.map(|i| &self.items[i]).filter(|i| i.kind != Kind::Line);
-        self.label.target = (under.is_some() && !self.held) as u8 as f32;
+        let carrying = self.carry.as_ref().is_some_and(|c| c.moving);
+        self.label.target = (under.is_some() && !self.held && !carrying) as u8 as f32;
         if let Some(i) = under.filter(|i| i.name != self.label_text) {
             self.label_text = i.name.clone();
         }
@@ -554,7 +656,8 @@ impl Dock {
         match (i.kind, i.windows.as_slice()) {
             (Kind::Line, _) => {}
             (Kind::Bin, _) => apps::open("shell:RecycleBinFolder"),
-            (Kind::Downloads, _) => apps::open(apps::DOWNLOADS),
+            (Kind::Apps, _) => win::push(Event::Act(Act::Apps)),
+            (Kind::Downloads, _) => win::push(Event::Act(Act::DownloadsGrid)),
             (Kind::App, []) => {
                 if i.waiting.is_none() {
                     i.waiting = Some(0.0);
@@ -617,7 +720,11 @@ impl Dock {
             return (list, at);
         }
         if i.kind == Kind::Downloads {
-            return (List::default().add(108, "Open", false), at);
+            return (List::default().add(108, "Open in Explorer", false), at);
+        }
+        if i.kind == Kind::Apps {
+            let list = List::default().add(Act::Apps as usize, "Show All Apps", false);
+            return (list.add(Act::MissionControl as usize, "Mission Control", false), at);
         }
         let mut list = List::default();
         for (k, h) in i.windows.iter().take(12).enumerate() {
@@ -630,14 +737,18 @@ impl Dock {
             "Keep in Dock",
             i.pinned,
         );
-        if i.pinned && n > 0 {
+        if i.pinned && n > 1 {
             list = list.add(106, "Move Left", false);
         }
         if i.pinned && self.items.get(n + 1).is_some_and(|i| i.pinned) {
             list = list.add(107, "Move Right", false);
         }
         if !i.windows.is_empty() {
+            list = list.line().add(109, "Show All Windows", false).add(110, "Hide", false);
             list = list.line().add(105, "Quit", false);
+        }
+        if i.target.contains(":\\") {
+            list = list.line().add(111, "Show in Explorer", false);
         }
         self.asked = Some((i.target.clone(), i.windows.clone(), i.pinned));
         (list, at)
@@ -671,6 +782,9 @@ impl Dock {
                 pins.remove(p);
             }
             (104, _) => pins.push(target),
+            (109, _) => windows.first().into_iter().for_each(|h| win::push(Event::Expose(*h))),
+            (110, _) => windows.iter().for_each(|h| apps::minimize(*h)),
+            (111, _) => apps::run("explorer.exe", &format!("/select,\"{target}\"")),
             (105, _) => windows.iter().for_each(|h| apps::close(*h)),
             (106, Some(p)) if p > 0 => pins.swap(p, p - 1),
             (107, Some(p)) if p + 1 < pins.len() => pins.swap(p, p + 1),
@@ -693,4 +807,17 @@ fn pointer() -> POINT {
         let _ = GetCursorPos(&mut p);
     }
     p
+}
+
+/// The icon for all apps: nine coloured tiles on white glass.
+fn apps_icon(c: &mut Canvas, r: Rect, show: f32) {
+    let (top, foot) = (Color::rgb(0xffffff), Color::rgb(0xdfe3ea));
+    c.gradient(r, r.w * 0.24, top.alpha(show), foot.alpha(show));
+    let tones = [0xff5f57, 0xffa833, 0xffd23f, 0x34c759, 0x2bc4c9, 0x3a8dff, 0x6a5cff, 0xc05cf0, 0xff5fa2];
+    let s = r.w * 0.19;
+    for (i, tone) in tones.into_iter().enumerate() {
+        let at = |n: usize| r.w * (0.27 + 0.23 * n as f32) - s / 2.0;
+        let tile = Rect::new(r.x + at(i % 3), r.y + at(i / 3), s, s);
+        c.rrect(tile, s * 0.3, Color::rgb(tone).alpha(show));
+    }
 }

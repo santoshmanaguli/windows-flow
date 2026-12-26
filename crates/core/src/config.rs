@@ -5,6 +5,61 @@
 pub const ICON_MIN: f32 = 24.0;
 pub const ICON_MAX: f32 = 96.0;
 
+/// Light or dark, or whatever Windows is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Look {
+    Auto,
+    Light,
+    Dark,
+}
+
+impl Look {
+    const NAMES: [(Look, &str); 3] = [(Look::Auto, "auto"), (Look::Light, "light"), (Look::Dark, "dark")];
+    pub fn name(self) -> &'static str {
+        Self::NAMES.iter().find(|n| n.0 == self).map_or("auto", |n| n.1)
+    }
+}
+
+/// What happens when the pointer is pushed into a corner of the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Corner {
+    #[default]
+    Nothing,
+    MissionControl,
+    Desktop,
+    Apps,
+    Search,
+    Notifications,
+    Lock,
+}
+
+impl Corner {
+    /// As in the settings file, and as people read it.
+    pub const NAMES: [(Corner, &str, &str); 7] = [
+        (Corner::Nothing, "nothing", "Off"),
+        (Corner::MissionControl, "mission_control", "Mission Control"),
+        (Corner::Desktop, "desktop", "Show Desktop"),
+        (Corner::Apps, "apps", "Apps"),
+        (Corner::Search, "search", "Search"),
+        (Corner::Notifications, "notifications", "Notifications"),
+        (Corner::Lock, "lock", "Lock Screen"),
+    ];
+    pub fn key(self) -> &'static str {
+        Self::NAMES.iter().find(|n| n.0 == self).map_or("nothing", |n| n.1)
+    }
+    pub fn label(self) -> &'static str {
+        Self::NAMES.iter().find(|n| n.0 == self).map_or("Off", |n| n.2)
+    }
+    /// The one after this, for a button that goes through all.
+    pub fn next(self) -> Self {
+        let i = Self::NAMES.iter().position(|n| n.0 == self).unwrap_or(0);
+        Self::NAMES[(i + 1) % Self::NAMES.len()].0
+    }
+}
+
+/// In `Config::mark`: the wave instead of the icon of Windows.
+pub const WAVE: &str = "wave";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     /// Icon size at rest, in logical pixels.
@@ -20,7 +75,11 @@ pub struct Config {
     pub hide_taskbar: bool,
     pub menu_bar: bool,
     pub clock_24h: bool,
-    /// A picture for the top left corner instead of the wave.
+    pub battery_percent: bool,
+    pub look: Look,
+    /// Top left, top right, bottom left, bottom right.
+    pub corners: [Corner; 4],
+    /// Top left of the bar: nothing is the icon of this Windows, `WAVE`, or a picture.
     pub mark: Option<String>,
     pub search_files: bool,
     /// Fetch new versions and change to them while nobody is at the computer.
@@ -40,6 +99,9 @@ impl Default for Config {
             hide_taskbar: false,
             menu_bar: true,
             clock_24h: false,
+            battery_percent: false,
+            look: Look::Auto,
+            corners: [Corner::Nothing; 4],
             mark: None,
             search_files: true,
             auto_update: true,
@@ -76,6 +138,15 @@ impl Config {
                 "hide_taskbar" => c.hide_taskbar = flag(c.hide_taskbar),
                 "menu_bar" => c.menu_bar = flag(c.menu_bar),
                 "clock_24h" => c.clock_24h = flag(c.clock_24h),
+                "battery_percent" => c.battery_percent = flag(c.battery_percent),
+                "look" => c.look = Look::NAMES.iter().find(|n| n.1 == value).map_or(c.look, |n| n.0),
+                k @ ("corner_top_left"
+                | "corner_top_right"
+                | "corner_bottom_left"
+                | "corner_bottom_right") => {
+                    let i = k.contains("bottom") as usize * 2 + k.contains("right") as usize;
+                    c.corners[i] = Corner::NAMES.iter().find(|n| n.1 == value).map_or(c.corners[i], |n| n.0);
+                }
                 "mark" => c.mark = (!value.is_empty()).then(|| value.to_string()),
                 "search_files" => c.search_files = flag(c.search_files),
                 "auto_update" => c.auto_update = flag(c.auto_update),
@@ -96,7 +167,10 @@ impl Config {
              \n# Maximised windows use the whole screen, dock and bar come at its edges\nfull_screen = {}\n\
              \n# Minimised windows flow into their icon in the dock\ngenie = {}\n\
              \n# Windows taskbar: true hides it while Windows Flow runs\nhide_taskbar = {}\n\
-             \n# Menu bar\nmenu_bar = {}\nclock_24h = {}\n# A picture for the top left corner; empty is the wave\nmark = {}\n\
+             \n# Menu bar\nmenu_bar = {}\nclock_24h = {}\nbattery_percent = {}\n# Top left: empty is the icon of Windows, or wave, or a picture\nmark = {}\n\
+             \n# auto (as Windows), light or dark\nlook = {}\n\
+             \n# Hot corners: nothing, mission_control, desktop, apps, search, notifications or lock\n\
+             corner_top_left = {}\ncorner_top_right = {}\ncorner_bottom_left = {}\ncorner_bottom_right = {}\n\
              \n# Search file names in Desktop, Documents and Downloads\nsearch_files = {}\n\
              \n# Fetch new versions from GitHub\nauto_update = {}\n",
             self.icon_size,
@@ -107,7 +181,13 @@ impl Config {
             self.hide_taskbar,
             self.menu_bar,
             self.clock_24h,
+            self.battery_percent,
             self.mark.as_deref().unwrap_or(""),
+            self.look.name(),
+            self.corners[0].key(),
+            self.corners[1].key(),
+            self.corners[2].key(),
+            self.corners[3].key(),
             self.search_files,
             self.auto_update,
         );

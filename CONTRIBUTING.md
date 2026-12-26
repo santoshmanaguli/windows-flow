@@ -28,7 +28,8 @@ Read [docs/DESIGN.md](docs/DESIGN.md); it is short. You need Windows 10 or 11 an
    cargo build --release
    ```
 
-4. Try it on a real desktop, not only in tests.
+4. Try it on a real desktop, not only in tests. The checks also run `tools/try.ps1` on a Windows machine; if you add
+   something people can see, add it to `tools/scenes.ps1`.
 5. Open a pull request and fill in the form. The checks must pass.
 
 New here? Look for issues marked `good first issue`. `crates/core` and `crates/paint` also build and test on Linux and

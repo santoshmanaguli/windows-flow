@@ -8,7 +8,9 @@ use crate::{
     dock::Dock,
     finder::{self, Finder},
     genie::{self, Genie},
-    menu::Menu,
+    grid::{Grid, What},
+    menu::{List, Menu},
+    mission::Mission,
     panel::Panel,
     settings::Settings,
     store, taskbar,
@@ -16,9 +18,9 @@ use crate::{
     wifi,
     wifi::Found,
     win::{self, wide, Event, CLASS, WM_ASK_QUIT},
-    worker::{News, Sound, Workers},
+    worker::{Entry, News, Sound, Workers},
 };
-use flow_core::config::{Config, ICON_MAX, ICON_MIN};
+use flow_core::config::{Config, Corner, Look, ICON_MAX, ICON_MIN, WAVE};
 use std::{
     ffi::c_void,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
@@ -40,7 +42,7 @@ use windows::{
     },
 };
 
-const REFRESH: usize = 1;
+pub const REFRESH: usize = 1;
 pub const CLOCK: usize = 2;
 const LOOK: usize = 3;
 const BORDER: usize = 4;
@@ -51,6 +53,10 @@ const QUIET: usize = 8;
 /// Between two looks for a new version, in milliseconds.
 const UPDATE_EVERY: u32 = 3 * 60 * 60 * 1000;
 const HOTKEY: i32 = 1;
+const HOTKEY_MISSION: i32 = 2;
+/// Menu entries of Force Quit and Recent Items.
+const FORCE: usize = 2000;
+const RECENT: usize = 3000;
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const NAME: PCWSTR = w!("Windows Flow");
 
@@ -163,6 +169,11 @@ unsafe extern "system" fn window_event(
         if GetAncestor(h, GA_ROOT) != h {
             return;
         }
+        // Changes of this kind are shown, so they must not wait.
+        let zoomed = if IsZoomed(h).as_bool() { h.0 } else { std::ptr::null_mut() };
+        if ZOOMED.swap(zoomed, Ordering::Relaxed) != zoomed {
+            win::push(Event::Zoomed(h));
+        }
         MOVED.store(h.0, Ordering::Relaxed);
         if !MOVE_PENDING.swap(true, Ordering::Relaxed) {
             SetTimer(Some(HWND(DOCK.load(Ordering::Relaxed))), MOVE, 90, None);
@@ -183,6 +194,7 @@ unsafe extern "system" fn window_event(
     }
 }
 
+static ZOOMED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static MOVED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static MOVE_PENDING: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicBool = AtomicBool::new(false);
@@ -198,6 +210,13 @@ struct App {
     calendar: Calendar,
     settings: Settings,
     genie: Genie,
+    mission: Mission,
+    grid: Grid,
+    /// What the Force Quit menu lists.
+    force: Vec<(String, HWND)>,
+    recent: Vec<Entry>,
+    /// Whether the menu for these shall open when they have been read.
+    wants_recent: bool,
     /// The program whose moving windows we hear of.
     followed: (HWINEVENTHOOK, u32),
     /// The menu came from the dock, not from the bar.
@@ -245,6 +264,11 @@ fn run() -> Result<()> {
         calendar: Calendar::new()?,
         settings: Settings::new()?,
         genie: Genie::default(),
+        mission: Mission::new(),
+        grid: Grid::new()?,
+        force: Vec::new(),
+        recent: Vec::new(),
+        wants_recent: false,
         followed: Default::default(),
         from_dock: false,
         behind: None,
@@ -272,6 +296,10 @@ fn run() -> Result<()> {
             // Another launcher has Alt+Space.
             let _ = RegisterHotKey(hwnd, HOTKEY, hot | MOD_CONTROL, VK_SPACE.0 as u32);
         }
+        let up = MOD_NOREPEAT | MOD_CONTROL | MOD_WIN;
+        let _ = RegisterHotKey(hwnd, HOTKEY_MISSION, up, VK_UP.0 as u32);
+        // Tells which windows ask for attention.
+        let _ = RegisterShellHookWindow(app.dock.surf.hwnd);
         let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         for (a, b) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
@@ -362,8 +390,13 @@ impl App {
             if self.settings.sheet.surf.visible && (t || self.settings.sheet.dirty) {
                 self.settings.paint(&mut self.cx);
             }
+            let n = self.mission.step(dt, &mut self.cx);
+            let q = self.grid.sheet.step(dt, &self.cx);
+            if self.grid.sheet.surf.visible && (q || self.grid.sheet.dirty) {
+                self.grid.paint(&mut self.cx);
+            }
             let g = self.genie.step(dt, late);
-            moving = d || b || f || m || p || k || g || t;
+            moving = d || b || f || m || p || k || g || t || n || q;
             if moving {
                 // Wait until the screen has taken this frame.
                 let t = Instant::now();
@@ -392,13 +425,69 @@ impl App {
         // what is open by itself. It closes that and does nothing else.
         if let Event::Click(h, ..) | Event::Menu(h, ..) | Event::Middle(h, ..) = e {
             if (h == dock || h == bar)
-                && (self.menu.sheet.open || self.panel.sheet.open || self.calendar.sheet.open)
+                && (self.menu.sheet.open
+                    || self.panel.sheet.open
+                    || self.calendar.sheet.open
+                    || self.grid.sheet.open
+                    || self.mission.is_open())
             {
                 return self.close_sheets();
             }
         }
         let form = self.settings.sheet.surf.hwnd;
+        let (grid, stage) = (self.grid.sheet.surf.hwnd, self.mission.window());
         match e {
+            Event::Close(h) if h == form => self.settings.sheet.close(),
+            Event::Close(h) if h == dock || h == bar => self.quit = true,
+            Event::Close(_) => self.close_sheets(),
+            Event::Move(h, x, y) if Some(h) == stage => self.mission.moved(x, y),
+            Event::Click(h, x, y) if Some(h) == stage => self.mission.click(x, y),
+            Event::Blur(h) if Some(h) == stage => self.mission.blurred(),
+            Event::Key(k) if self.mission.is_open() => self.mission.key(k),
+            Event::Move(h, x, y) if h == grid => self.grid.moved(&self.cx, x, y),
+            Event::Click(h, x, y) if h == grid => {
+                self.grid.click(&self.cx, x, y);
+                if !self.grid.sheet.open {
+                    self.release_dock();
+                }
+            }
+            Event::Wheel(h, by) if h == grid => self.grid.wheel(by),
+            Event::Blur(h) if h == grid && self.grid.sheet.open => {
+                self.grid.sheet.blurred();
+                if !self.grid.sheet.open {
+                    self.release_dock();
+                }
+            }
+            Event::Key(k) if self.grid.sheet.open => {
+                self.grid.key(k);
+                if !self.grid.sheet.open {
+                    self.release_dock();
+                    self.give_back();
+                }
+            }
+            Event::Char(c) if self.grid.sheet.open => self.grid.char(c),
+            Event::Corner(at) => {
+                let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+                if let Some(at) = at.filter(|_| !pressed && !self.fullscreen) {
+                    let act = match self.cx.cfg.corners[at] {
+                        Corner::Nothing => return,
+                        Corner::MissionControl => Act::MissionControl,
+                        Corner::Desktop => Act::Desktop,
+                        Corner::Apps => Act::Apps,
+                        Corner::Search => Act::Search,
+                        Corner::Notifications => Act::Notifications,
+                        Corner::Lock => Act::Lock,
+                    };
+                    self.act(act);
+                }
+            }
+            Event::Act(a) => self.act(a),
+            Event::Expose(h) => {
+                let all = apps::running().into_iter().find(|r| r.windows.contains(&h));
+                let all = all.map(|r| r.windows).unwrap_or_default();
+                self.mission.open(&self.cx, &[dock, bar], Some(&all));
+            }
+            Event::Attention(h) => self.dock.attention(h),
             Event::Down(h, x, y) | Event::Move(h, x, y) if h == form => {
                 let down = matches!(e, Event::Down(..));
                 let s = &mut self.settings;
@@ -590,13 +679,22 @@ impl App {
             Event::Minimised(h) => {
                 if self.flows() {
                     if let Some(icon) = self.dock.icon_of(&self.cx, h) {
-                        self.genie.close(h, icon, dock);
+                        self.genie.close(h, icon, &[dock, bar]);
                     }
                 }
             }
-            Event::Restored(h) => self.genie.came_back(h),
+            Event::Restored(h) => {
+                let icon = self.dock.icon_of(&self.cx, h).filter(|_| self.flows());
+                self.genie.came_back(h, icon, &[dock, bar]);
+            }
+            Event::Zoomed(h) => {
+                if self.flows() {
+                    self.genie.resized(h, &[dock, bar]);
+                }
+            }
             Event::Focus(h) => self.focus(h),
-            Event::Hotkey => self.act(Act::Search),
+            Event::Hotkey(HOTKEY_MISSION) => self.act(Act::MissionControl),
+            Event::Hotkey(_) => self.act(Act::Search),
             Event::Timer(REFRESH) => {
                 unsafe {
                     let _ = KillTimer(Some(dock), REFRESH);
@@ -635,6 +733,15 @@ impl App {
         self.release_dock();
         self.give_back();
         let Some(id) = id else { return };
+        if id >= RECENT {
+            return self.recent.get(id - RECENT).into_iter().for_each(|e| apps::open(&e.target));
+        }
+        if id >= FORCE {
+            if let Some((name, h)) = self.force.get(id - FORCE) {
+                force_quit(name.clone(), *h);
+            }
+            return;
+        }
         match Act::from_id(id) {
             Some(a) => self.act(a),
             None if id >= NETWORKS => {
@@ -670,6 +777,8 @@ impl App {
         self.menu.sheet.close();
         self.panel.close(&self.cx);
         self.calendar.sheet.close();
+        self.grid.sheet.close();
+        self.mission.close(None);
         self.release_dock();
         self.give_back();
     }
@@ -732,6 +841,7 @@ impl App {
                     self.dock.reglass(&self.cx);
                     self.bar.dirty = true;
                     for s in [
+                        &mut self.grid.sheet,
                         &mut self.menu.sheet,
                         &mut self.panel.sheet,
                         &mut self.calendar.sheet,
@@ -742,7 +852,30 @@ impl App {
                         }
                     }
                 }
-                News::Apps(a) => self.finder.set_apps(a),
+                News::Apps(a) => {
+                    if self.grid.sheet.open && self.grid.what == What::Apps {
+                        self.grid.set(a.clone());
+                    }
+                    self.finder.set_apps(a)
+                }
+                News::Downloads(d) => {
+                    if self.grid.sheet.open && self.grid.what == What::Downloads {
+                        self.grid.set(d);
+                    }
+                }
+                News::Recent(r) => {
+                    self.recent = r;
+                    if std::mem::take(&mut self.wants_recent) {
+                        let mut list = List::default().note("Recent Items").line();
+                        for (i, e) in self.recent.iter().enumerate() {
+                            list = list.add(RECENT + i, &e.name, false);
+                        }
+                        if self.recent.is_empty() {
+                            list = list.note("Nothing yet");
+                        }
+                        self.wave_menu(list);
+                    }
+                }
                 News::Files(f) => self.finder.set_files(f),
                 News::Status(s) => {
                     self.bar.status = s;
@@ -762,6 +895,7 @@ impl App {
     fn look(&mut self) {
         self.cx.look();
         self.arrange();
+        self.watch_mouse();
     }
 
     /// Look again at which programs are open and which is in front.
@@ -773,7 +907,10 @@ impl App {
             GetWindowThreadProcessId(front, Some(&mut pid));
         }
         // Our own menus and search do not change which program is in front.
-        if pid != std::process::id() {
+        // Nor does the switcher of Alt+Tab, or a flyout of the taskbar.
+        if pid != std::process::id()
+            && (front.is_invalid() || apps::is_app_window(front) || apps::is_desktop(front))
+        {
             self.behind = (!front.is_invalid()).then_some(front);
             self.follow(pid);
         }
@@ -818,7 +955,8 @@ impl App {
         }
         if !self.finder.open {
             let used: Vec<String> = self.dock.targets().map(String::from).collect();
-            self.cx.keep_icons(|k| used.iter().any(|u| u == k));
+            let grid = &self.grid;
+            self.cx.keep_icons(|k| used.iter().any(|u| u == k) || grid.uses(k));
         }
     }
 
@@ -850,7 +988,7 @@ impl App {
                 if let Some(icon) = self.dock.icon_of(&self.cx, h) {
                     // Now, while the click still gives us the right to.
                     let _ = SetForegroundWindow(h);
-                    if self.genie.open(h, icon, self.dock.surf.hwnd) {
+                    if self.genie.open(h, icon, &[self.dock.surf.hwnd, self.bar.surf.hwnd]) {
                         return;
                     }
                 }
@@ -869,6 +1007,20 @@ impl App {
     }
 
     /// Give the screen to a maximised window, or take our places back.
+    fn watch_mouse(&self) {
+        let corners = self.cx.cfg.corners.iter().any(|c| *c != Corner::Nothing);
+        win::watch_mouse(self.dock.surf.hwnd, self.cx.screen, self.immersive, corners);
+    }
+
+    /// A menu under the wave that is not one of the bar's own.
+    fn wave_menu(&mut self, list: List) {
+        self.bar.open = Some(Part::Logo);
+        self.bar.dirty = true;
+        self.from_dock = false;
+        let (_, at) = self.bar.menu(&self.cx);
+        self.menu.open(&mut self.cx, list, at);
+    }
+
     fn set_immersive(&mut self, on: bool) {
         if on == self.immersive {
             return;
@@ -877,7 +1029,7 @@ impl App {
         self.border = 0;
         self.dock.set_immersive(on);
         self.bar.set_immersive(on);
-        win::watch_border(self.dock.surf.hwnd, on.then_some(self.cx.screen));
+        self.watch_mouse();
         if on {
             taskbar::hide();
         } else if !self.cx.cfg.hide_taskbar {
@@ -1001,7 +1153,72 @@ impl App {
                 self.quit = update::start_new();
                 return;
             }
-            Act::WaveMark => c.mark = None,
+            Act::WaveMark => c.mark = Some(WAVE.into()),
+            Act::WindowsMark => c.mark = None,
+            Act::LookAuto | Act::LookLight | Act::LookDark => {
+                c.look = match a {
+                    Act::LookAuto => Look::Auto,
+                    Act::LookLight => Look::Light,
+                    _ => Look::Dark,
+                };
+                store::save_config(&self.cx.cfg);
+                self.settings.refresh(self.bar.login);
+                return win::push(Event::Look);
+            }
+            Act::BatteryPercent => c.battery_percent = !c.battery_percent,
+            Act::Corner0 | Act::Corner1 | Act::Corner2 | Act::Corner3 => {
+                let i = a as usize - Act::Corner0 as usize;
+                c.corners[i] = c.corners[i].next();
+                self.watch_mouse();
+            }
+            Act::MissionControl => {
+                let ours = [self.dock.surf.hwnd, self.bar.surf.hwnd];
+                return self.mission.open(&self.cx, &ours, None);
+            }
+            Act::Expose => {
+                let ours = [self.dock.surf.hwnd, self.bar.surf.hwnd];
+                let mine = self.bar.windows.clone();
+                return self.mission.open(&self.cx, &ours, Some(&mine));
+            }
+            Act::Desktop => return win::press(&[VK_LWIN, VK_D]),
+            Act::Notifications => return apps::open("ms-actioncenter:"),
+            Act::Store => return apps::open("ms-windows-store:"),
+            Act::LogOut => return power("Log out of", "/l"),
+            Act::Apps | Act::DownloadsGrid => {
+                let what = if a == Act::Apps { What::Apps } else { What::Downloads };
+                if self.grid.sheet.open {
+                    return self.close_sheets();
+                }
+                let all = if what == What::Apps { self.finder.apps() } else { Vec::new() };
+                match what {
+                    What::Apps => self.cx.workers.index(self.cx.cfg.search_files),
+                    What::Downloads => self.cx.workers.newest(true),
+                }
+                let (x, y) = self.dock.spot(&self.cx, what == What::Apps);
+                self.dock.held = true;
+                return self.grid.open(&mut self.cx, what, all, x, y);
+            }
+            Act::RecentItems => {
+                self.wants_recent = true;
+                return self.cx.workers.newest(false);
+            }
+            Act::ForceQuit => {
+                self.force.clear();
+                let mut list = List::default().note("Force Quit").line();
+                for r in apps::running() {
+                    // Explorer is the desktop as well.
+                    if r.target.to_lowercase().ends_with("\\explorer.exe") {
+                        continue;
+                    }
+                    let name = self.cx.names.get(&r.target);
+                    list = list.add(FORCE + self.force.len(), &name, false);
+                    self.force.push((name, r.windows[0]));
+                }
+                if self.force.is_empty() {
+                    list = list.note("No programs are open");
+                }
+                return self.wave_menu(list);
+            }
             Act::Settings => return self.settings.open(&mut self.cx, self.bar.login),
             Act::MenuBar => c.menu_bar = !c.menu_bar,
             Act::SearchFiles => {
@@ -1158,6 +1375,18 @@ fn set_dark(dark: bool) {
         let what = w!("ImmersiveColorSet");
         let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(what.0 as isize));
     }
+}
+
+/// Ask, then end a program that does not answer any more.
+fn force_quit(name: String, h: HWND) {
+    let h = h.0 as isize;
+    std::thread::spawn(move || {
+        let text = wide(&format!("Force {name} to quit? Work that is not saved will be lost."));
+        let how = MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND;
+        if unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Force Quit"), how) } == IDOK {
+            apps::kill(HWND(h as *mut _));
+        }
+    });
 }
 
 fn power(what: &str, flag: &str) {

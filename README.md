@@ -2,25 +2,32 @@
 <h1 align="center">Windows Flow</h1>
 <p align="center">A macOS-style dock, menu bar and search for Windows 10 and 11. Small, quick, open source.</p>
 
-![Dock, menu bar and control centre](docs/desktop.png)
+![Dock and menu bar on a real Windows desktop](docs/desktop.png)
 
 Windows Flow is an independent project. It is not made, endorsed or sponsored by Microsoft or Apple.
 
-> **State: 0.7, early.** Developed under Wine and tried on Windows 11; reports are welcome.
-> The pictures here come from Wine, with sample values for battery, network, music, brightness and volume.
+> **State: 0.8, early.** Every change is tried on a real Windows desktop before it is released (Windows Server 2025, which
+> shares its desktop with Windows 11). Reports from other computers are welcome.
 
 ## What it does
 
-- **Dock.** Icons grow in a wave under the pointer, hop while a program starts, and have a dot while it runs. Click to
-  open, show or minimise. Middle click for a new window. Right click to pin, move or quit. Downloads and the Recycle Bin
-  sit at the end. Can hide by itself. Drag the
-  thin line up or down to make the dock larger or smaller. Every program keeps its own icon, unchanged.
-- **Windows flow into the dock.** A minimised window bends into its icon and comes out again when you click it.
-  *Minimise into dock icon* in the settings turns this off.
-- **Menu bar.** Words and symbols straight on the wallpaper, dark or light to suit it. Menus for the program in front:
-  hide, quit, minimise, zoom, left and right half, all its windows. With one menu open, slide to the next.
+- **Dock.** Icons grow in a wave under the pointer, hop while a program starts or when it wants you, and have a dot while
+  it runs. Click to open, show or minimise. Drag icons to put them in order, or up and away to remove them. Right click for
+  windows, *Keep in Dock*, *Show All Windows*, *Hide* and *Quit*. Drag the thin line to change the size. Can hide by itself.
+  Every program keeps its own icon, unchanged.
+- **Windows flow.** A minimised window bends into its icon and comes out again, whichever way you open it. Maximising and
+  going back is one movement too.
+- **Mission Control.** <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>↑</kbd> spreads all windows side by side, live. Click one to go to
+  it.
+- **Apps and Downloads.** The first icon of the dock shows all programs; type to narrow them down. The icon near the end
+  shows the newest downloads.
+- **Hot corners.** Push the pointer into a corner of the screen for Mission Control, the desktop, all apps, search, the lock
+  screen or notifications. All are off until you choose.
+- **Menu bar.** Words and symbols straight on the wallpaper, dark or light to suit it. The corner menu has recent items,
+  *Force Quit*, sleep, restart and settings. Menus for the program in front: hide, quit, minimise, zoom, left and right
+  half, all its windows. With one menu open, slide to the next.
 - **Full screen.** A maximised window gets the whole screen. Rest the pointer at the top or bottom edge, and the menu bar
-  or the dock comes back. *Full Screen When Maximised* turns this off.
+  or the dock comes back. *Full screen when maximised* in the settings turns this off.
 - **Wi-Fi menu and calendar** open under their symbols. Networks Windows already knows are joined with one click; for a
   new password Windows' own window opens. Windows 11 lists networks only while Location is switched on.
 - **Control centre.** Separate pieces of glass for Wi-Fi, Bluetooth, casting, what is playing, focus, dock and taskbar,
@@ -28,6 +35,8 @@ Windows Flow is an independent project. It is not made, endorsed or sponsored by
 - **Search.** <kbd>Alt</kbd>+<kbd>Space</kbd> finds apps and files in Desktop, Documents and Downloads, works out sums
   (`15% * 2400`), and passes the rest to your browser. Round buttons narrow it to apps or files, or open the clipboard.
 
+![Mission Control](docs/mission.png)
+![All apps](docs/apps.png)
 ![Search](docs/search.png)
 ![Wi-Fi menu and calendar](docs/menus.png)
 
@@ -36,8 +45,8 @@ Windows Flow is an independent project. It is not made, endorsed or sponsored by
 Download `windows-flow.exe` from the releases, or build it, and run it. No installation, no administrator rights.
 
 It runs **beside** the Windows taskbar. While it runs, Windows' own minimise animation is off; it comes back when
-Windows Flow ends. To hide the taskbar, click the wave at the top left and turn on
-*Hide Windows taskbar* in the settings. A small guard process brings it back if Windows Flow ends for any reason. If you ever need to
+Windows Flow ends. To hide the taskbar, open the settings and turn on
+*Hide Windows taskbar*. A small guard process brings it back if Windows Flow ends for any reason. If you ever need to
 do that by hand:
 
 ```
@@ -50,7 +59,7 @@ To remove Windows Flow: switch *Open at login* off if you used it, quit, then de
 
 Copies from the releases page look for a new version every three hours, check it, put it in place, and change to it when
 you have been away for a minute and a half. Or choose *Check for Updates*
-behind the wave, which changes to it at once. The version before stays next to
+in the corner menu, which changes to it at once. The version before stays next to
 the program as `windows-flow-previous.exe`; to go back, switch *Update automatically* off and swap the two names. Copies you build
 yourself do not update.
 
@@ -59,12 +68,12 @@ The program is not signed, so Windows SmartScreen may warn. On a work computer, 
 ## How it sits on Windows
 
 Windows Flow is a layer on top. It draws its own dock, bar, menus and panels, and does not patch the Windows theme or any
-system file. Title bars, Explorer and Settings keep the look Windows gives them. The *Dark mode* switch is the one from
-Windows Settings and affects all programs.
+system file. Title bars, Explorer and Settings keep the look Windows gives them. Windows Flow is light or dark as
+Windows is, unless you choose otherwise. The icon in the corner is read from your own Windows, not included here.
 
 ## Settings
 
-Click the wave, then *Windows Flow Settings…*, or right-click the line in the dock. Changes take effect at once.
+Click the Windows icon at the top left, then *Windows Flow Settings…*, or right-click the line in the dock. Changes take effect at once.
 
 ![Settings](docs/settings.png)
 
@@ -88,7 +97,7 @@ The program is `target\release\windows-flow.exe`.
 - Glass shows the wallpaper, blurred. It does not show windows behind it.
 - The brightness slider appears only where the screen driver allows it: usually a laptop's own screen.
 - Programs' own menus stay in their windows; Windows has no way to move them to the top.
-- Ideas for later: dragging icons, overview of all windows, app grid.
+- Dock on the left or right, Stage Manager, Quick Look and desktop widgets.
 
 ## Privacy
 
