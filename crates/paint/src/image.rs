@@ -1,4 +1,4 @@
-use crate::{scale, Color};
+use crate::Color;
 
 pub(crate) struct Level {
     pub w: i32,
@@ -7,16 +7,38 @@ pub(crate) struct Level {
 }
 
 impl Level {
-    /// Blend of the four pixels around `u`, `v`.
+    /// The two neighbours of `u` in a row of `n`, and the share of the second in 0..=256.
     #[inline(always)]
+    pub fn place(u: f32, n: i32) -> (usize, usize, u64) {
+        let x = (u as i32).min(n - 1);
+        (x as usize, (x + 1).min(n - 1) as usize, ((u - x as f32).min(1.0) * 256.0) as u64)
+    }
+
+    /// The two rows around `v`, and the share of the second.
+    pub fn lines(&self, v: f32) -> (&[u32], &[u32], u64) {
+        let w = self.w as usize;
+        let (a, b, f) = Self::place(v, self.h);
+        (&self.px[a * w..][..w], &self.px[b * w..][..w], f)
+    }
+
+    /// Blend of four pixels, all channels at once in one 64-bit number.
+    #[inline(always)]
+    pub fn blend(upper: &[u32], lower: &[u32], (a, b, fx): (usize, usize, u64), fy: u64) -> u32 {
+        const ODD: u64 = 0x00ff_00ff_00ff_00ff;
+        let wide = |p: u32| (p as u64 | (p as u64) << 24) & ODD;
+        let mix = |a: u64, b: u64, t: u64| (a * (256 - t) + b * t) >> 8 & ODD;
+        let (p, q, r, s) = (upper[a], upper[b], lower[a], lower[b]);
+        if p == q && q == r && r == s {
+            return p;
+        }
+        let out = mix(mix(wide(p), wide(q), fx), mix(wide(r), wide(s), fx), fy);
+        (out | out >> 24) as u32
+    }
+
+    /// The picture at one point.
     pub fn sample(&self, u: f32, v: f32) -> u32 {
-        let (x, y) = ((u as i32).min(self.w - 1), (v as i32).min(self.h - 1));
-        let fx = ((u - x as f32).min(1.0) * 256.0) as u32;
-        let fy = ((v - y as f32).min(1.0) * 256.0) as u32;
-        let (x1, y1) = ((x + 1).min(self.w - 1), (y + 1).min(self.h - 1));
-        let at = |x: i32, y: i32| self.px[(y * self.w + x) as usize];
-        let top = lerp(at(x, y), at(x1, y), fx);
-        lerp(top, lerp(at(x, y1), at(x1, y1), fx), fy)
+        let (upper, lower, fy) = self.lines(v);
+        Self::blend(upper, lower, Self::place(u, self.w), fy)
     }
 
     fn half(&self) -> Level {
@@ -38,15 +60,6 @@ impl Level {
             }
         }
         Level { w, h, px }
-    }
-}
-
-#[inline(always)]
-fn lerp(a: u32, b: u32, t: u32) -> u32 {
-    if a == b {
-        a
-    } else {
-        scale(a, 256 - t) + scale(b, t)
     }
 }
 

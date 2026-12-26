@@ -8,6 +8,7 @@
 mod font;
 mod image;
 pub use font::Face;
+use image::Level;
 pub use image::{Backdrop, Image, Mask};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -157,6 +158,13 @@ impl<'a> Canvas<'a> {
         &mut self.px[y as usize * w..][..w]
     }
 
+    /// The columns between the corners of `r`. In a row above or below its middle part all
+    /// of them are equally far from the edge, so one distance does for the whole row.
+    fn between(r: Rect, radius: f32, x0: i32, x1: i32) -> (i32, i32) {
+        let from = ((r.x + radius).ceil() as i32).clamp(x0, x1);
+        (from, ((r.right() - radius).floor() as i32).clamp(from, x1))
+    }
+
     /// Fill whatever `distance` calls inside, looking only within `bounds`.
     pub fn shape(&mut self, bounds: Rect, c: Color, distance: impl Fn(f32, f32) -> f32) {
         let src = c.premul();
@@ -232,13 +240,23 @@ impl<'a> Canvas<'a> {
         let (x0, y0, x1, y1) = self.clip(r.grow(1.0));
         let left = ((r.x + width + 1.0).ceil() as i32).clamp(x0, x1);
         let right = ((r.right() - width - 1.0).floor() as i32).clamp(left, x1);
+        let (m0, m1) = Self::between(r, radius, x0, x1);
         for y in y0..y1 {
             let cy = y as f32 + 0.5;
             let src = top.mix(bottom, (cy - r.y) / r.h).premul();
             let row = self.row(y);
-            let mut put = |x: i32| {
+            let cover = |x: i32| {
                 let edge = r.distance(radius, x as f32 + 0.5, cy);
-                let k = (coverage((edge + width / 2.0).abs() - width / 2.0) * 256.0) as u32;
+                (coverage((edge + width / 2.0).abs() - width / 2.0) * 256.0) as u32
+            };
+            // The middle of a row at the top or foot, for the inside of which this is 0.
+            let same = (m0 < m1).then(|| cover((m0 + m1) / 2)).unwrap_or(0);
+            if same > 0 && !(cy > r.y + band && cy < r.bottom() - band) {
+                let line = scale(src, same);
+                row[m0 as usize..m1 as usize].iter_mut().for_each(|p| *p = over(*p, line));
+            }
+            let mut put = |x: i32| {
+                let k = cover(x);
                 if k > 0 {
                     let p = &mut row[x as usize];
                     *p = over(*p, scale(src, k));
@@ -248,7 +266,7 @@ impl<'a> Canvas<'a> {
             if cy > r.y + band && cy < r.bottom() - band {
                 (x0..left).chain(right..x1).for_each(&mut put);
             } else {
-                (x0..x1).for_each(&mut put);
+                (x0..m0).chain(m1..x1).for_each(&mut put);
             }
         }
     }
@@ -277,6 +295,8 @@ impl<'a> Canvas<'a> {
         });
         let (x0, y0, x1, y1) = self.clip(cast.grow(blur));
         let inner = r.grow(-radius.max(2.0));
+        let (m0, m1) = Self::between(cast, radius, x0, x1);
+        let (top, foot) = (cast.y + radius, cast.bottom() - radius);
         for y in y0..y1 {
             let cy = y as f32 + 0.5;
             let covered = cy > inner.y && cy < inner.bottom();
@@ -287,14 +307,30 @@ impl<'a> Canvas<'a> {
                 (x1, x1)
             };
             let row = self.row(y);
-            for x in (x0..s0).chain(s1..x1) {
+            let dark = |x: i32| {
                 let d = cast.distance(radius, x as f32 + 0.5, cy);
                 let t = (d + blur) / (2.0 * blur);
                 if t < 1.0 {
-                    let i = (t.max(0.0) * (N - 1) as f32 + 0.5) as usize;
-                    let p = &mut row[x as usize];
-                    *p = over(*p, table[i]);
+                    table[(t.max(0.0) * (N - 1) as f32 + 0.5) as usize]
+                } else {
+                    0
                 }
+            };
+            let mut one = |x: i32| {
+                let src = dark(x);
+                if src != 0 {
+                    let p = &mut row[x as usize];
+                    *p = over(*p, src);
+                }
+            };
+            if !covered && m0 < m1 && (cy < top || cy > foot) {
+                (x0..m0).chain(m1..x1).for_each(&mut one);
+                let src = dark(m0);
+                if src != 0 {
+                    row[m0 as usize..m1 as usize].iter_mut().for_each(|p| *p = over(*p, src));
+                }
+            } else {
+                (x0..s0).chain(s1..x1).for_each(&mut one);
             }
         }
     }
@@ -308,20 +344,25 @@ impl<'a> Canvas<'a> {
         let level = img.level(r.w.max(r.h));
         let (x0, y0, x1, y1) = self.clip(r);
         let (sx, sy) = (level.w as f32 / r.w, level.h as f32 / r.h);
+        // The same for every row: which pixels to blend, and how much of the column is ours.
+        let columns: Vec<_> = (x0..x1)
+            .map(|x| {
+                let place = Level::place(((x as f32 + 0.5 - r.x) * sx - 0.5).max(0.0), level.w);
+                (place, partial(x, r.x, r.right()))
+            })
+            .collect();
         for y in y0..y1 {
             // A row or column only partly inside `r` is drawn partly, so slow motion glides.
             let ky = partial(y, r.y, r.bottom());
-            let v = ((y as f32 + 0.5 - r.y) * sy - 0.5).max(0.0);
-            let row = self.row(y);
-            for x in x0..x1 {
-                let u = ((x as f32 + 0.5 - r.x) * sx - 0.5).max(0.0);
-                let s = level.sample(u, v);
+            let (upper, lower, fy) = level.lines(((y as f32 + 0.5 - r.y) * sy - 0.5).max(0.0));
+            let row = &mut self.row(y)[x0 as usize..x1 as usize];
+            for (p, (place, kx)) in row.iter_mut().zip(&columns) {
+                let s = Level::blend(upper, lower, *place, fy);
                 if s >> 24 == 0 {
                     continue;
                 }
-                let edge = ky * partial(x, r.x, r.right());
+                let edge = ky * kx;
                 let kk = if edge >= 1.0 { k } else { (k as f32 * edge) as u32 };
-                let p = &mut row[x as usize];
                 *p = over(*p, if kk == 256 { s } else { scale(s, kk) });
             }
         }
@@ -470,6 +511,32 @@ mod tests {
         let slow = paint(50, 32, |c| c.shape(r, Color::WHITE, |x, y| r.distance(rad, x, y)));
         for (i, (a, b)) in fast.iter().zip(&slow).enumerate() {
             assert!((*a >> 24).abs_diff(*b >> 24) <= 1, "pixel {i}");
+        }
+    }
+
+    #[test]
+    fn lines_and_shadows_are_the_same_with_and_without_the_short_cut() {
+        let same = |a: &[u32], b: &[u32]| {
+            a.iter()
+                .zip(b)
+                .all(|(a, b)| (0..4).all(|i| (a >> (8 * i) & 255).abs_diff(b >> (8 * i) & 255) <= 1))
+        };
+        for (r, rad) in [(Rect::new(20.3, 18.6, 70.5, 30.2), 9.0), (Rect::new(20.0, 18.0, 70.0, 30.0), 15.0)]
+        {
+            let fast = paint(120, 80, |c| c.outline(r, rad, 1.5, Color::WHITE));
+            let slow = paint(120, 80, |c| {
+                c.shape(r, Color::WHITE, |x, y| (r.distance(rad, x, y) + 0.75).abs() - 0.75)
+            });
+            assert!(same(&fast, &slow));
+            // A shadow of a wide shape, against one so far away that nothing is straight.
+            let px = paint(120, 80, |c| c.shadow(r, rad, 12.0, 4.0, Color::BLACK));
+            let cast = Rect { y: r.y + 4.0, ..r };
+            for (x, y) in [(5, 5), (25, 14), (55, 10), (55, 16), (88, 60), (55, 58), (55, 64), (100, 35)] {
+                let t = (cast.distance(rad, x as f32 + 0.5, y as f32 + 0.5) + 12.0) / 24.0;
+                let t = 1.0 - ((t.clamp(0.0, 1.0) * 63.0 + 0.5) as i32 as f32 / 63.0);
+                let want = Color::BLACK.alpha(t * t * (3.0 - 2.0 * t)).premul();
+                assert_eq!(px[y * 120 + x], want, "{x} {y}");
+            }
         }
     }
 
