@@ -37,14 +37,14 @@ it. The menu bar has no background; when a window lies under it, it gets one.
 
 ## Measured from macOS 27
 
-Taken from published screenshots, relative to the icon plate where that makes sense:
+Taken from published screenshots, relative to the icon where that makes sense:
 
 | | macOS | here |
 |---|---|---|
-| distance between icons | 1.31 plates | 1.30 |
-| height of the dock | 1.63 plates | 1.63 |
+| distance between icons | 1.31 icons | 1.30 |
+| height of the dock | 1.63 icons | 1.63 |
 | corner of the dock | about 0.35 of its height | 0.35 |
-| running dot | 0.08 plates, 0.076 of the height above the foot | same |
+| running dot | 0.08 icons, 0.076 of the height above the foot | same |
 | menu row, highlight | about 23 pt, round 8, `#007aff` | 24, 8, `#007aff` |
 | control centre | four columns, gap 0.19 of a cell, no panel behind | gap 0.18 |
 

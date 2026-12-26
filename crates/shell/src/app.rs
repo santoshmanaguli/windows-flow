@@ -574,10 +574,6 @@ impl App {
                 // The message to everyone may not come back to us.
                 return win::push(Event::Look);
             }
-            Act::Plates => {
-                c.icon_plates = !c.icon_plates;
-                self.cx.forget_icons();
-            }
             Act::AutoHide => c.auto_hide = !c.auto_hide,
             Act::Magnify => c.magnify = if c.magnify > 1.0 { 1.0 } else { 1.7 },
             Act::Clock24 => c.clock_24h = !c.clock_24h,

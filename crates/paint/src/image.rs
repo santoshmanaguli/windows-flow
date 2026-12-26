@@ -67,13 +67,6 @@ impl Image {
         Self { levels }
     }
 
-    /// Share of the square that the picture covers, 0.0..=1.0.
-    pub fn filled(&self) -> f32 {
-        let l = &self.levels[0];
-        let sum: u64 = l.px.iter().map(|p| (p >> 24) as u64).sum();
-        sum as f32 / (255.0 * l.px.len() as f32)
-    }
-
     /// Fix pictures whose colours were not multiplied by their opacity, and old ones
     /// that have no opacity at all.
     pub fn repair(px: &mut [u32]) {

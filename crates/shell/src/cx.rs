@@ -32,7 +32,6 @@ pub enum Act {
     BatterySettings,
     AutoHide,
     Magnify,
-    Plates,
     HideTaskbar,
     Clock24,
     Login,
@@ -54,7 +53,7 @@ pub enum Act {
 impl Act {
     pub fn from_id(id: usize) -> Option<Act> {
         use Act::*;
-        const ALL: [Act; 26] = [
+        const ALL: [Act; 25] = [
             Search,
             Menu,
             Controls,
@@ -64,7 +63,6 @@ impl Act {
             BatterySettings,
             AutoHide,
             Magnify,
-            Plates,
             HideTaskbar,
             Clock24,
             Login,
@@ -94,8 +92,16 @@ pub enum Material {
     Thick,
 }
 
-/// Empty border around an icon plate, as a share of the icon.
-pub const PLATE_GAP: f32 = 0.055;
+/// Space left around every icon, as a share of its cell.
+pub const ICON_GAP: f32 = 0.055;
+
+#[derive(Clone)]
+enum Icon {
+    Coming,
+    Here(Rc<Image>),
+    /// Neither the shell nor the file has one.
+    Missing,
+}
 
 pub struct Cx {
     pub cfg: Config,
@@ -108,7 +114,7 @@ pub struct Cx {
     pub glass: Box<Glasses>,
     pub names: Names,
     pub workers: Workers,
-    icons: HashMap<String, Option<Rc<Image>>>,
+    icons: HashMap<String, Icon>,
 }
 
 impl Cx {
@@ -215,36 +221,37 @@ impl Cx {
         c.rim(r, round, line, Color::WHITE.alpha(top), Color::WHITE.alpha(bottom));
     }
 
-    /// The icon if it is here; otherwise it is on its way.
-    pub fn icon(&mut self, target: &str) -> Option<Rc<Image>> {
+    /// The program's own icon as Windows has it. The first question sends for it.
+    fn icon(&mut self, target: &str) -> Icon {
         if let Some(i) = self.icons.get(target) {
             return i.clone();
         }
         let most = self.cfg.icon_size * self.cfg.magnify * self.scale;
         let size = (most.clamp(48.0, 256.0) as u32).next_power_of_two() as i32;
-        self.workers.icon(target, size, self.cfg.icon_plates);
-        self.icons.insert(target.to_string(), None);
-        None
+        self.workers.icon(target, size);
+        self.icons.insert(target.to_string(), Icon::Coming);
+        Icon::Coming
     }
     pub fn icon_ready(&mut self, target: String, img: Option<Image>) {
-        self.icons.insert(target, img.map(Rc::new));
-    }
-    pub fn forget_icons(&mut self) {
-        self.icons.clear();
+        self.icons.insert(target, img.map_or(Icon::Missing, |i| Icon::Here(Rc::new(i))));
     }
     pub fn keep_icons(&mut self, wanted: impl Fn(&str) -> bool) {
         self.icons.retain(|k, _| wanted(k));
     }
 
-    /// An app icon, or a tile with its first letter while there is none.
+    /// Draw the icon of a program or file, unchanged. Only something that has none at all
+    /// gets a tile with its first letter.
     pub fn draw_icon(&mut self, c: &mut Canvas, target: &str, name: &str, r: Rect, opacity: f32) {
-        if let Some(i) = self.icon(target) {
-            return c.image(&i, r, opacity);
+        let r = r.grow(-r.w * ICON_GAP);
+        match self.icon(target) {
+            Icon::Here(i) => return c.image(&i, r, opacity),
+            Icon::Coming => return,
+            Icon::Missing => {}
         }
         let hue = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
         let tones = [0x5b7fd6, 0x4c9f8a, 0xc0785a, 0x9a6fc4, 0xb8577f, 0x6f8a4a];
         let tone = Color::rgb(tones[hue as usize % tones.len()]);
-        let t = r.grow(-r.w * PLATE_GAP);
+        let t = r;
         c.gradient(t, t.w * 0.27, tone.mix(Color::WHITE, 0.18).alpha(opacity), tone.alpha(opacity));
         let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
         let m = self.text.get(&letter, r.h * 0.5, true, r.w);

@@ -2,7 +2,7 @@
 
 use crate::{
     apps::{self, Running},
-    cx::{Act, Cx, Material, PLATE_GAP},
+    cx::{Act, Cx, Material, ICON_GAP},
     menu::{At, List},
     taskbar::Edge,
     win::{from_wide, Surface},
@@ -129,8 +129,8 @@ impl Dock {
     fn pad(&self, cx: &Cx) -> f32 {
         // On macOS the glass is 1.63 times as high as the icons on it.
         let _ = cx;
-        let plate = self.icon * (1.0 - 2.0 * PLATE_GAP);
-        (plate * 1.63 - self.icon) / 2.0
+        let drawn = self.icon * (1.0 - 2.0 * ICON_GAP);
+        (drawn * 1.63 - self.icon) / 2.0
     }
     fn slot(&self) -> f32 {
         self.icon * 1.16
@@ -489,7 +489,6 @@ impl Dock {
             let list = List::default()
                 .add(Act::AutoHide as usize, "Hide Automatically", c.auto_hide)
                 .add(Act::Magnify as usize, "Magnification", c.magnify > 1.0)
-                .add(Act::Plates as usize, "Uniform Icons", c.icon_plates)
                 .add(Act::HideTaskbar as usize, "Hide Windows Taskbar", c.hide_taskbar)
                 .line()
                 .add(Act::EditSettings as usize, "Taranga Settings File\u{2026}", false)

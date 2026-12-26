@@ -2,8 +2,7 @@
 <h1 align="center">Taranga</h1>
 <p align="center">A macOS-style dock, menu bar and search for Windows 10 and 11. Small, quick, open source.</p>
 
-![Light: dock, menu bar and control centre](docs/desktop.png)
-![Dark](docs/dark.png)
+![Dock, menu bar and control centre](docs/desktop.png)
 
 *Taraṅga* (तरङ्ग) is Sanskrit for *wave*: the shape the dock takes under the pointer.
 
@@ -14,7 +13,7 @@
 
 - **Dock.** Icons grow in a wave under the pointer, hop while a program starts, and have a dot while it runs. Click to
   open, show or minimise. Middle click for a new window. Right click to pin, move or quit. Downloads and the Recycle Bin
-  sit at the end. Can hide by itself. Icons of odd shapes get a plate (*Uniform Icons* turns that off).
+  sit at the end. Can hide by itself. Every program keeps its own icon, unchanged.
 - **Menu bar.** Words and symbols straight on the wallpaper, dark or light to suit it. Menus for the program in front:
   hide, quit, minimise, zoom, left and right half, all its windows. With one menu open, slide to the next.
 - **Control centre.** Separate pieces of glass for Wi-Fi, Bluetooth, casting, what is playing, focus, dock and taskbar,

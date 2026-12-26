@@ -3,7 +3,6 @@
 
 use crate::{
     apps::{self, take, APPS_FOLDER},
-    cx::PLATE_GAP,
     win::{wide, WM_WAKE},
 };
 use std::{
@@ -11,7 +10,7 @@ use std::{
     sync::mpsc::*,
     time::Duration,
 };
-use taranga_paint::{Backdrop, Canvas, Color, Image, Rect};
+use taranga_paint::{Backdrop, Color, Image};
 use windows::{
     core::{w, Result, GUID, PCWSTR},
     Media::Control::{
@@ -108,7 +107,7 @@ pub struct Glass {
 
 pub struct Workers {
     pub news: Receiver<News>,
-    icons: Sender<(String, i32, bool)>,
+    icons: Sender<(String, i32)>,
     index: Sender<bool>,
     wall: Sender<Glass>,
     sound: Sender<Sound>,
@@ -146,11 +145,9 @@ impl Workers {
         let post = Post(tx, wake.0 as isize);
         Self {
             news,
-            icons: spawn(&post, |rx: Receiver<(String, i32, bool)>, post| {
-                for (target, size, plate) in rx {
-                    // The bin and folders stand on the dock as they are.
-                    let plate = plate && !target.starts_with("::") && !target.starts_with("shell:Down");
-                    let img = icon(&target, size).map(|i| if plate { dress(i, size) } else { i });
+            icons: spawn(&post, |rx: Receiver<(String, i32)>, post| {
+                for (target, size) in rx {
+                    let img = icon(&target, size);
                     post.send(News::Icon(target, img));
                 }
             }),
@@ -171,8 +168,8 @@ impl Workers {
         }
     }
 
-    pub fn icon(&self, target: &str, size: i32, plate: bool) {
-        let _ = self.icons.send((target.to_string(), size, plate));
+    pub fn icon(&self, target: &str, size: i32) {
+        let _ = self.icons.send((target.to_string(), size));
     }
     pub fn index(&self, files: bool) {
         let _ = self.index.send(files);
@@ -285,23 +282,6 @@ fn trim(w: i32, h: i32, px: Vec<u32>) -> Image {
         }
     }
     Image::new(side, side, cut)
-}
-
-/// Put an icon on a white plate with round corners, so that the dock looks of one piece.
-/// Icons that already are such a tile stay as they are.
-fn dress(icon: Image, size: i32) -> Image {
-    if icon.filled() > 0.86 {
-        return icon;
-    }
-    let s = size as f32;
-    let mut px = vec![0; (size * size) as usize];
-    let mut c = Canvas::new(&mut px, size, size);
-    let r = Rect::new(0.0, 0.0, s, s).grow(-s * PLATE_GAP);
-    let round = r.w * 0.27;
-    c.shadow(r, round, s * 0.035, s * 0.01, Color::BLACK.alpha(0.22));
-    c.gradient(r, round, Color::rgb(0xffffff), Color::rgb(0xeff0f4));
-    c.image(&icon, r.grow(-r.w * 0.13), 1.0);
-    Image::new(size, size, px)
 }
 
 // ---- wallpaper
