@@ -16,7 +16,8 @@ Windows Flow is an independent project. It is not made, endorsed or sponsored by
   windows, *Keep in Dock*, *Show All Windows*, *Hide* and *Quit*. Drag the thin line to change the size. Can hide by itself.
   Every program keeps its own icon, unchanged.
 - **Windows flow.** A minimised window bends into its icon and comes out again, whichever way you open it. Maximising and
-  going back is one movement too.
+  going back is one movement too. All windows at once, with <kbd>Win</kbd>+<kbd>D</kbd> or three fingers on the touchpad, go
+  and come together.
 - **App switcher.** <kbd>Alt</kbd>+<kbd>Tab</kbd> shows the icons of the open programs in a row, as
   <kbd>⌘</kbd>+<kbd>Tab</kbd> does on a Mac. Keep <kbd>Alt</kbd> down: <kbd>Tab</kbd>, the arrows or the pointer choose, *Q*
   quits a program, *H* hides it, <kbd>Esc</kbd> changes nothing. <kbd>Alt</kbd>+<kbd>`</kbd> goes to the next window of the same
@@ -67,7 +68,8 @@ To remove Windows Flow: switch *Open at login* off if you used it, quit, then de
 
 Windows has a switch for animations (*Settings, Accessibility, Visual effects*), and Windows Flow follows it. To have
 movement here all the same, choose *Animations: On* under *Appearance* in the settings. The graphics card bends
-the picture of a minimised window; where it cannot, the window is moved in rows, as many as the computer can do in time.
+the picture of a minimised window; where it cannot, the window
+shrinks in one piece, which needs next to nothing.
 
 `windows-flow --speed` shows every movement once and writes to `%APPDATA%\Windows Flow\speed.txt` how many pictures were
 missed. Please put that file into a report about speed. `animations.txt` beside it has the last 40 real animations.

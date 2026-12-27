@@ -77,7 +77,7 @@ impl Stage {
     /// Clear as air: only what is put on it can be seen.
     pub fn clear(area: RECT) -> Option<Self> {
         let surf = Surface::bare(w!("Windows Flow Window"), false, area).ok()?;
-        Self::through(&surf);
+        Self::pass(&surf);
         Some(Self { surf, area, _back: Vec::new() })
     }
 
@@ -105,7 +105,7 @@ impl Stage {
         } else {
             Self::wallpaper(area, title, false)?
         };
-        Self::through(&stage.surf);
+        Self::pass(&stage.surf);
         for (h, r) in seen.into_iter().rev() {
             if let Some(p) = Picture::new(stage.surf.hwnd, h) {
                 p.put(moved(r, -area.left, -area.top), None, 1.0);
@@ -133,7 +133,21 @@ impl Stage {
     }
 
     /// Clicks go to what is below.
-    fn through(surf: &Surface) {
+    pub fn through(&mut self) {
+        Self::pass(&self.surf);
+    }
+
+    /// Put these windows on it as they stand, the front one first.
+    pub fn add(&mut self, windows: &[HWND]) {
+        for h in windows.iter().rev() {
+            if let Some(p) = Picture::new(self.surf.hwnd, *h) {
+                p.put(moved(frame(*h), -self.area.left, -self.area.top), None, 1.0);
+                self._back.push(p);
+            }
+        }
+    }
+
+    fn pass(surf: &Surface) {
         unsafe {
             let style = GetWindowLongPtrW(surf.hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(surf.hwnd, GWL_EXSTYLE, style | WS_EX_TRANSPARENT.0 as isize);

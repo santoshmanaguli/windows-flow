@@ -38,14 +38,21 @@ active cannot be captured, so this one has neither mark. It has no title, which 
 Nothing slow may happen during a movement: the main loop puts off housekeeping until it has ended, and questions to
 Explorer, which can take a tenth of a second, are asked on a thread of their own (`Edge` in `taskbar.rs`).
 
-Where this does not work, on other screens, and for a second window at the same time, the genie is up to 140 live pictures,
-each showing one row. Each animation is timed, and the next one uses more or fewer
-rows to fit the computer; a slow one moves the window in one piece. The compositor scales them; we only say where they go.
+Where this does not work, while the graphics card is still getting ready after a start, on other screens, and for a second
+window at the same time, the window shrinks into the icon in one piece: a single live picture that the compositor scales.
+Every computer manages that at every refresh.
 
 Coming back and maximising are different: Windows shows the window at its new place first and tells us afterwards. So a
 *stage* (`stage.rs`) is laid over the screen at once, a window of ours holding live pictures of everything as it was, and the
 movement plays on it. When it ends the stage goes, and the real window is already there. The stage leaves out the taskbar.
 Mission Control (`mission.rs`) is the same stage with every window on it.
+
+Several windows at once (`group.rs`: Win+D, Win+M, three fingers on the touchpad) share one stage and shrink into their
+icons together. The stage for their return, with the empty desktop, is made as soon as they are gone, because Windows puts
+the windows back first and tells us afterwards.
+
+With three fingers down Windows moves the windows itself, following the fingers, and minimises them when it is done. We
+hear of that by Explorer's `AppThumbnailWindow` coming to the front, and show nothing: it would be the same thing twice.
 
 The animation of Windows itself would run at the same time. It is switched off for the session with a note, and given
 back by us or the guard.
@@ -101,8 +108,6 @@ Measured on a Mi NoteBook 14 (i5-10210U, Intel graphics of 2020, 125%), with `--
   8 MB of nothing to the graphics card; Mission Control missed 38 frames of 93, and now one or two of 119.
 - A sheet that only fades is not painted again, just shown stronger or weaker.
 - A stage is no bigger than the movement, and shows only windows that can be seen there.
-- 18 rows make a funnel at every refresh there, 28 only at every other. So the number of rows follows how many frames came
-  late, and not only how long we took.
 
 ## Inner windows of Chromium
 
@@ -142,6 +147,7 @@ search, nearly opaque).
 | `settings.rs` | the settings window |
 | `genie.rs` | windows flowing into icons |
 | `mesh.rs` | the same on the graphics card |
+| `group.rs` | several windows at once |
 | `switcher.rs` | Alt+Tab |
 | `stage.rs`, `mission.rs` | the screen redrawn with live pictures, all windows side by side |
 | `grid.rs` | all apps, newest downloads |

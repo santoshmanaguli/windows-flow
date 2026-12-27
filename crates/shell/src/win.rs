@@ -63,6 +63,11 @@ pub enum Event {
     Shrink(HWND),
     /// This window was minimised.
     Minimised(HWND),
+    /// Fingers on the touchpad or the screen move all windows: true when Windows begins to
+    /// show that, false when it has ended.
+    Fingers(bool),
+    /// Explorer is about to bring windows back.
+    Expect,
     /// This window is back from being minimised.
     Restored(HWND),
     /// Bring this window to the front, out of its icon if it is there.

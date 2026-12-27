@@ -11,39 +11,42 @@ pub enum Do {
     LeaveDock,
     Panel(bool),
     Settings(bool),
-    /// Into the dock, in so many rows.
-    In(usize),
+    /// Into the dock; true is in one piece, without the mesh.
+    In(bool),
     Back,
     /// The same with the picture of the largest window on the screen.
-    BigIn(usize),
-    BigBack(usize),
-    BigZoom(usize),
+    BigIn(bool),
+    BigBack(bool),
+    BigZoom,
+    /// All windows at once, into the dock or back.
+    Several(bool),
     Mission(bool),
     End,
 }
 
-/// What starts when, in seconds, and under which name it is written down. No rows means the
-/// mesh.
-const PLAN: [(f32, &str, Do); 19] = [
+/// What starts when, in seconds, and under which name it is written down.
+const PLAN: [(f32, &str, Do); 21] = [
     (0.0, "rest", Do::Nothing),
     (1.0, "dock wave", Do::Dock(0.0)),
     (4.0, "dock leaves", Do::LeaveDock),
     (4.8, "control centre", Do::Panel(true)),
     (5.6, "control centre", Do::Panel(false)),
     (6.2, "settings open", Do::Settings(true)),
-    (7.2, "small in", Do::In(0)),
+    (7.2, "small in", Do::In(false)),
     (8.0, "small out", Do::Back),
     (8.8, "settings close", Do::Settings(false)),
-    (9.4, "big in", Do::BigIn(0)),
-    (10.2, "big out", Do::BigBack(0)),
-    (11.0, "big in", Do::BigIn(0)),
-    (11.8, "big out", Do::BigBack(0)),
-    (12.6, "big in, 18 rows", Do::BigIn(18)),
-    (13.4, "big out, 18 rows", Do::BigBack(18)),
-    (14.2, "big grows", Do::BigZoom(1)),
-    (14.9, "mission control", Do::Mission(true)),
-    (15.9, "mission control", Do::Mission(false)),
-    (16.9, "", Do::End),
+    (9.4, "big in", Do::BigIn(false)),
+    (10.2, "big out", Do::BigBack(false)),
+    (11.0, "big in", Do::BigIn(false)),
+    (11.8, "big out", Do::BigBack(false)),
+    (12.6, "big in, whole", Do::BigIn(true)),
+    (13.4, "big out, whole", Do::BigBack(true)),
+    (14.2, "big grows", Do::BigZoom),
+    (14.9, "several in", Do::Several(true)),
+    (15.6, "several out", Do::Several(false)),
+    (16.4, "mission control", Do::Mission(true)),
+    (17.4, "mission control", Do::Mission(false)),
+    (18.4, "", Do::End),
 ];
 
 #[derive(Clone, Copy, Default)]

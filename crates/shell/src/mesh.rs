@@ -7,7 +7,7 @@
 //! The picture: the compositor shows the window in a window of ours beside the screen (as
 //! for `stage`, which works for minimised windows too), and Windows.Graphics.Capture hands
 //! us that window of ours as a texture. It stays in the graphics card and is gone after the
-//! movement. Where any of this is not possible, `genie` goes on with its rows.
+//! movement. Where any of this is not possible, `genie` shrinks the window in one piece.
 
 use flow_core::genie::{opacity, outline, Area};
 use std::{
@@ -103,9 +103,12 @@ pub struct Mesh {
     /// Without an order: only get ready.
     to: Sender<Option<Order>>,
     thread: u32,
-    /// Only one window at a time; others go in rows.
+    /// Only one window at a time; others go in one piece.
     last: Option<Arc<Shared>>,
     broken: Arc<AtomicBool>,
+    /// Everything is set up. The first time can take seconds on a computer that has just
+    /// started.
+    warm: Arc<AtomicBool>,
 }
 
 impl Mesh {
@@ -113,7 +116,8 @@ impl Mesh {
         let (to, from) = channel();
         let (tell, told) = channel();
         let broken = Arc::new(AtomicBool::new(false));
-        let known = broken.clone();
+        let warm = Arc::new(AtomicBool::new(false));
+        let (known, heated) = (broken.clone(), warm.clone());
         std::thread::spawn(move || {
             unsafe {
                 let _ = tell.send(GetCurrentThreadId());
@@ -123,10 +127,12 @@ impl Mesh {
                 let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
                 let _ = RoInitialize(RO_INIT_MULTITHREADED);
             }
-            work(from, &known);
+            work(from, &known, &heated);
         });
         let thread = told.recv().ok()?;
-        Some(Self { to, thread, last: None, broken })
+        let mesh = Self { to, thread, last: None, broken, warm };
+        mesh.warm();
+        Some(mesh)
     }
 
     fn send(&self, order: Option<Order>) -> Option<()> {
@@ -134,15 +140,15 @@ impl Mesh {
         unsafe { PostThreadMessageW(self.thread, WM_APP, WPARAM(0), LPARAM(0)) }.ok()
     }
 
-    /// Set everything up, so that the first window does not have to wait for it.
-    pub fn warm(&self) {
+    /// Set everything up, so that no window has to wait for it.
+    fn warm(&self) {
         self.send(None);
     }
 
     /// Can it take a window now?
     pub fn free(&self) -> bool {
         let done = |s: &Arc<Shared>| matches!(s.state.load(Relaxed), FAILED | OVER);
-        !self.broken.load(Relaxed) && self.last.as_ref().is_none_or(done)
+        self.warm.load(Relaxed) && !self.broken.load(Relaxed) && self.last.as_ref().is_none_or(done)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -184,7 +190,7 @@ fn pump() {
     }
 }
 
-fn work(from: Receiver<Option<Order>>, broken: &AtomicBool) {
+fn work(from: Receiver<Option<Order>>, broken: &AtomicBool, warm: &AtomicBool) {
     let mut card: Option<Card> = None;
     let mut failures = 0;
     loop {
@@ -218,6 +224,7 @@ fn work(from: Receiver<Option<Order>>, broken: &AtomicBool) {
                 }
             } else {
                 failures = 0;
+                warm.store(true, Relaxed);
                 if let Some(o) = order {
                     o.shared.state.store(OVER, Relaxed);
                 }

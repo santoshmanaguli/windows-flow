@@ -202,6 +202,19 @@ unsafe extern "system" fn window_event(
     match event {
         EVENT_SYSTEM_MINIMIZESTART => win::push(Event::Minimised(h)),
         EVENT_SYSTEM_MINIMIZEEND => win::push(Event::Restored(h)),
+        EVENT_SYSTEM_FOREGROUND => {
+            // Explorer's window for what follows three or four fingers. The second one only
+            // comes in between.
+            let mut name = [0u16; 32];
+            let n = GetClassNameW(h, &mut name) as usize;
+            let name = String::from_utf16_lossy(&name[..n]);
+            let fingers = name == "AppThumbnailWindow";
+            if name == "ForegroundStaging" {
+                win::push(Event::Expect);
+            } else if FINGERS.swap(fingers, Ordering::Relaxed) != fingers {
+                win::push(Event::Fingers(fingers));
+            }
+        }
         _ => {}
     }
     // Not restarted by later events, or a busy program could put it off for ever.
@@ -213,6 +226,7 @@ unsafe extern "system" fn window_event(
 static ZOOMED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static MOVED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static MOVE_PENDING: AtomicBool = AtomicBool::new(false);
+static FINGERS: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicBool = AtomicBool::new(false);
 static DOCK: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -467,7 +481,7 @@ impl App {
             } else if self.switcher.sheet.surf.visible && s {
                 self.switcher.sheet.fade(&self.cx);
             }
-            let g = self.genie.step(dt, passed, late);
+            let g = self.genie.step(dt, passed, late, &[self.dock.surf.hwnd, self.bar.surf.hwnd]);
             moving = d || b || f || m || p || k || g || t || n || q || v || s;
             if let Some(s) = &mut self.speed {
                 let period = period.unwrap_or(1.0 / 60.0) * 1000.0;
@@ -514,8 +528,8 @@ impl App {
             speed::Do::Panel(false) | speed::Do::Mission(false) => self.close_sheets(),
             speed::Do::Settings(true) => self.act(Act::Settings),
             speed::Do::Settings(false) => self.settings.sheet.close(),
-            speed::Do::In(rows) => {
-                self.genie.try_rows(rows);
+            speed::Do::In(whole) => {
+                self.genie.only_whole = whole;
                 self.genie.saw(form);
                 self.genie.close(form, icon, &ours);
                 self.settings.sheet.surf.show(false);
@@ -525,13 +539,13 @@ impl App {
                 self.genie.came_back(form, Some(icon), &ours);
             }
             // The largest window there is. It stays where it is; only its picture moves.
-            speed::Do::BigIn(rows) | speed::Do::BigBack(rows) | speed::Do::BigZoom(rows) => {
+            speed::Do::BigIn(_) | speed::Do::BigBack(_) | speed::Do::BigZoom => {
                 let size = |h: &HWND| {
                     let r = crate::stage::frame(*h);
                     (r.right - r.left) * (r.bottom - r.top)
                 };
                 if let Some(big) = apps::shown().into_iter().max_by_key(size) {
-                    self.genie.try_rows(rows);
+                    self.genie.only_whole = matches!(next, speed::Do::BigIn(true) | speed::Do::BigBack(true));
                     self.genie.saw(big);
                     match next {
                         speed::Do::BigIn(_) => self.genie.close(big, icon, &ours),
@@ -540,16 +554,20 @@ impl App {
                     }
                 }
             }
+            speed::Do::Several(inward) => {
+                let mut all = apps::shown();
+                all.truncate(4);
+                self.genie.several(&all, inward, icon, &ours);
+            }
             speed::Do::Mission(true) => self.act(Act::MissionControl),
             speed::Do::End => {
                 let hz = refresh_period().map_or(0.0, |p| 1.0 / p);
                 let about = format!(
-                    "Windows Flow {VERSION}, {hz:.1} Hz, {}x{} at {}%, animations {}\n{}",
+                    "Windows Flow {VERSION}, {hz:.1} Hz, {}x{} at {}%, animations {}\n",
                     self.cx.width(),
                     self.cx.height(),
                     self.cx.scale * 100.0,
-                    if self.cx.calm { "off" } else { "on" },
-                    store::read("genie.txt").unwrap_or_default()
+                    if self.cx.calm { "off" } else { "on" }
                 );
                 store::write("speed.txt", &self.speed.take().map_or_else(String::new, |s| s.report(&about)));
                 self.quit = true;
@@ -904,14 +922,17 @@ impl App {
             }
             Event::Minimised(h) => {
                 if self.flows() {
-                    if let Some(icon) = self.dock.icon_of(&self.cx, h) {
-                        self.genie.close(h, icon, &[dock, bar]);
-                    }
+                    self.genie.left(h, &|h| self.dock.icon_of(&self.cx, h), &[dock, bar]);
                 }
             }
+            Event::Expect if self.flows() => {
+                self.genie.expect(&|h| self.dock.icon_of(&self.cx, h), &[dock, bar]);
+            }
+            Event::Fingers(on) => self.genie.fingers(on),
             Event::Restored(h) => {
-                let icon = self.dock.icon_of(&self.cx, h).filter(|_| self.flows());
-                self.genie.came_back(h, icon, &[dock, bar]);
+                if self.flows() {
+                    self.genie.returned(h, &|h| self.dock.icon_of(&self.cx, h), &[dock, bar]);
+                }
                 self.make_room(h);
             }
             Event::Switch(key) => {

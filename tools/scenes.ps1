@@ -8,7 +8,6 @@ Set-Content "$data\config.txt" "corner_top_right = mission_control`nbattery_perc
 Start-Process $Exe; Start-Sleep 6
 Check "the dock is there" ((Ours "Windows Flow Dock") -ne 0)
 Check "the minimise animation of Windows is off" ((Animation) -eq 0)
-function Note($n) { Say "$n $((Get-Content "$data\genie.txt" -ErrorAction SilentlyContinue) -join ' / ')" }
 # Middle of the dock icon with this number; Apps is 0.
 function Icon($i) { 337 + [int](55.7 * $i) + $(if ($i -gt 4) { 15 } else { 0 }) }
 
@@ -17,15 +16,15 @@ $n = Start-Process notepad -PassThru; $h = Main-Window $n
 [U]::SetForegroundWindow($h) | Out-Null; Start-Sleep 2
 Picture "02-desktop"
 Film "03-minimise" { [U]::ShowWindowAsync($h, 6) | Out-Null }
-Start-Sleep 1; Note in
+Start-Sleep 1
 Check "minimised" ([U]::IsIconic($h))
 Film "04-dock-click" { Click (Icon 4) 680 }
-Start-Sleep 1; Note out
+Start-Sleep 1
 Check "open again" (-not [U]::IsIconic($h))
 [U]::SetCursorPos(500, 300) | Out-Null
 [U]::ShowWindowAsync($h, 6) | Out-Null; Start-Sleep 2
 Film "05-restore-by-windows" { [U]::ShowWindowAsync($h, 9) | Out-Null }
-Start-Sleep 1; Note back
+Start-Sleep 1
 Film "06-maximise" { [U]::ShowWindowAsync($h, 3) | Out-Null }
 Start-Sleep 1
 Film "07-unmaximise" { [U]::ShowWindowAsync($h, 9) | Out-Null }
@@ -180,5 +179,56 @@ Check "the taskbar never shows at the foot of the screen" ($seen -eq 0)
 Start-Process $Exe -ArgumentList "--quit"; Start-Sleep 4
 Check "afterwards it hides by itself again, as before" ([U]::Taskbar($bar, -1) -eq 1)
 [U]::Taskbar($bar, 2) | Out-Null
+
+# Several windows at once: Win+D, and three fingers, for which Windows has its own movement.
+Add-Type @"
+using System; using System.Runtime.InteropServices; using System.Threading;
+public static class T {
+  [StructLayout(LayoutKind.Sequential)] public struct P { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct RC { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct PI { public int type; public uint id, frame, flags; public IntPtr dev, target; public P px, hm, pxr, hmr; public uint time, hist; public int data; public uint keys; public ulong perf; public int change; }
+  [StructLayout(LayoutKind.Sequential)] public struct TI { public PI p; public uint flags, mask; public RC c, r; public uint o, pr; }
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool InitializeTouchInjection(uint n, uint m);
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool InjectTouchInput(uint n, [In] TI[] t);
+  static TI One(uint id, int x, int y, uint f) { var t = new TI(); t.p.type = 2; t.p.id = id; t.p.flags = f; t.p.px.X = x; t.p.px.Y = y; t.mask = 7; t.o = 90; t.pr = 32000; t.c.L = x - 4; t.c.R = x + 4; t.c.T = y - 4; t.c.B = y + 4; return t; }
+  static bool All(int y, uint f) { return InjectTouchInput(3, new[]{ One(0, 400, y, f), One(1, 500, y, f), One(2, 600, y, f) }); }
+  public static string said = "";
+  public static void Swipe(int from, int to, int steps, int ms) {
+    new Thread(() => {
+      if (!InitializeTouchInjection(3, 3)) said += " init " + Marshal.GetLastWin32Error();
+      if (!All(from, 0x10004 | 2)) said += " down " + Marshal.GetLastWin32Error();
+      for (int i = 1; i <= steps; i++) { Thread.Sleep(ms); if (!All(from + (to - from) * i / steps, 0x20000 | 6)) { said += " move " + Marshal.GetLastWin32Error(); break; } }
+      if (!All(to, 0x40000)) said += " up " + Marshal.GetLastWin32Error();
+    }).Start();
+  }
+}
+"@
+Set-ItemProperty "HKCU:\Control Panel\Desktop" TouchGestureSetting 1 -Type DWord
+$r = [IntPtr]::Zero; [U]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [IntPtr]::Zero, "TouchGestureSetting", 2, 2000, [ref]$r) | Out-Null
+Get-Process notepad, charmap -ErrorAction SilentlyContinue | Stop-Process; Start-Sleep 1
+Remove-Item "$data\animations.txt" -ErrorAction SilentlyContinue
+Set-Content "$data\config.txt" "keep_taskbar = false`nmotion = on"
+Start-Process $Exe; Start-Sleep 6
+$n = Start-Process notepad -PassThru; $h = Main-Window $n; [U]::MoveWindow($h, 60, 70, 500, 380, $true) | Out-Null
+$n = Start-Process charmap -PassThru; $c = Main-Window $n; [U]::MoveWindow($c, 400, 60, 500, 420, $true) | Out-Null
+$n = Start-Process mspaint -PassThru; Start-Sleep 3
+function Lines($way) { @(Get-Content "$data\animations.txt" -ErrorAction SilentlyContinue | Where-Object { $_ -like "$way*" }).Count }
+Film "85-win-d" { Press 0x5B, 0x44 }; Start-Sleep 1
+Check "Win+D: they go together" ([U]::IsIconic($h) -and (Lines "together in") -eq 1 -and (Lines "into") -eq 0)
+Film "86-win-d-back" { Press 0x5B, 0x44 }; Start-Sleep 1
+Check "and come together" (-not [U]::IsIconic($h) -and (Lines "together back") -eq 1 -and (Lines "back") -eq 0)
+[U]::ShowWindowAsync($c, 3) | Out-Null; Start-Sleep 2
+Film "87-fingers-down" { [T]::Swipe(250, 650, 25, 14) } 24; Start-Sleep 2
+Check "three fingers down: Windows moves them, and we do not do it again" ([U]::IsIconic($h) -and (Lines "together in") -eq 1 -and (Lines "into") -eq 0)
+Film "88-fingers-up" { [T]::Swipe(650, 250, 25, 14) } 16; Start-Sleep 2
+Check "three fingers up: they come together" (-not [U]::IsIconic($h) -and (Lines "together back") -eq 2 -and (Lines "back") -eq 0)
+[U]::ShowWindowAsync($c, 9) | Out-Null; Start-Sleep 2
+Film "89-hasty" { Press 0x5B, 0x44; Press 0x5B, 0x44 }; Start-Sleep 1
+Check "there and back in haste" (-not [U]::IsIconic($h) -and -not [U]::IsIconic($c))
+Press 0x5B, 0x44; Start-Sleep 2; [U]::ShowWindowAsync($h, 9) | Out-Null; Start-Sleep 2
+Check "one of several comes alone, in its funnel" (-not [U]::IsIconic($h) -and [U]::IsIconic($c) -and (Lines "back") -eq 1)
+Check "no stage is left over after all that" ((Ours "Windows Flow Window") -eq 0)
+Say (Get-Content "$data\animations.txt" -Raw); if ([T]::said) { Say "touch: $([T]::said)" }
+Start-Process $Exe -ArgumentList "--quit"; Start-Sleep 4
 
 Say "mesh: $(Get-Content "$data\mesh.txt" -ErrorAction SilentlyContinue)"

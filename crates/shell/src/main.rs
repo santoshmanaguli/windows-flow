@@ -20,6 +20,7 @@ mod genie;
 mod glyph;
 #[cfg(windows)]
 mod grid;
+mod group;
 #[cfg(windows)]
 mod live;
 mod menu;
