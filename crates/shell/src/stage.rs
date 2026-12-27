@@ -141,7 +141,8 @@ impl Stage {
     }
 
     /// Above all programs, but below our dock and bar and the taskbar.
-    pub fn show(&mut self, ours: &[HWND]) {
+    /// Returns the one it is right below.
+    pub fn show(&mut self, ours: &[HWND]) -> HWND {
         let bars: Vec<HWND> = ours.iter().copied().chain(taskbar::bars()).collect();
         let mut last = ours[0];
         unsafe {
@@ -160,5 +161,6 @@ impl Stage {
             let _ = SetWindowPos(self.surf.hwnd, Some(last), 0, 0, 0, 0, same);
         }
         self.surf.show(true);
+        last
     }
 }

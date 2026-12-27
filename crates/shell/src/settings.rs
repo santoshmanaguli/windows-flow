@@ -224,6 +224,7 @@ impl Settings {
                     Act::FullScreen,
                     c.full_screen,
                 ),
+                switch("App switcher", "Alt+Tab shows programs, as on macOS", Act::Switcher, c.switcher),
                 switch(
                     "Hide Windows taskbar",
                     "It returns when Windows Flow ends",

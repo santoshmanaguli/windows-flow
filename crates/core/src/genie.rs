@@ -54,6 +54,22 @@ pub const ENOUGH: usize = 18;
 pub const FIRST: usize = 40;
 pub const MOST: usize = 140;
 
+/// The outline of the window at time `t`, for a graphics card that can bend one picture:
+/// `count` + 1 lines from top to foot, each with its height, left and right end.
+pub fn outline(window: Area, icon: Area, t: f32, count: usize) -> Vec<[f32; 3]> {
+    let bend = ease(t / 0.5);
+    let slide = ease((t - 0.2) / 0.8);
+    let (top, foot) = (mix(window[1], icon[1], slide), mix(window[3], icon[3], bend));
+    let deep = (icon[1] - window[1]).max(1.0);
+    (0..=count)
+        .map(|i| {
+            let y = mix(top, foot, i as f32 / count.max(1) as f32);
+            let side = ease((y - window[1]) / deep) * bend;
+            [y, mix(window[0], icon[0], side), mix(window[2], icon[2], side)]
+        })
+        .collect()
+}
+
 /// The rows at time `t`: 0 is the window as it stands, 1 is all of it inside the icon.
 pub fn rows(window: Area, icon: Area, t: f32, count: usize) -> Vec<Row> {
     if count <= 1 {
@@ -172,5 +188,23 @@ mod tests {
     fn only_goes_down() {
         let top = |t| rows(WINDOW, ICON, t, 10)[0].to[1];
         assert!((1..=50).all(|i| top(i as f32 / 50.0) >= top((i - 1) as f32 / 50.0)));
+    }
+
+    #[test]
+    fn the_outline_goes_from_the_window_into_the_icon() {
+        let (w, i) = ([100.0, 50.0, 900.0, 650.0], [400.0, 700.0, 460.0, 760.0]);
+        let ends = |t| {
+            let o = outline(w, i, t, 160);
+            (o[0], o[160])
+        };
+        assert_eq!(ends(0.0), ([50.0, 100.0, 900.0], [650.0, 100.0, 900.0]));
+        let (a, b) = ends(1.0);
+        assert!((a[0] - 700.0).abs() < 0.5 && (b[0] - 760.0).abs() < 0.5);
+        assert!((b[1] - 400.0).abs() < 0.5 && (b[2] - 460.0).abs() < 0.5);
+        // Never wider further down, which would look torn.
+        for t in 0..=20 {
+            let o = outline(w, i, t as f32 / 20.0, 160);
+            assert!(o.windows(2).all(|p| p[1][2] - p[1][1] <= p[0][2] - p[0][1] + 0.01));
+        }
     }
 }

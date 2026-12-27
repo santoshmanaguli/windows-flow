@@ -32,6 +32,8 @@ pub const WM_WAKE: u32 = WM_APP + 1;
 pub const WM_EDGE: u32 = WM_APP + 2;
 /// Another copy asks this one to quit.
 pub const WM_ASK_QUIT: u32 = WM_APP + 3;
+/// A key for the switcher.
+pub const WM_SWITCH: u32 = WM_APP + 4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
@@ -74,6 +76,7 @@ pub enum Event {
     Expose(HWND),
     Timer(usize),
     Wake,
+    Switch(usize),
     EdgeMoved,
     Fullscreen,
     Display,
@@ -268,6 +271,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_SETTINGCHANGE => push(Event::Look),
         WM_CLOSE => push(Event::Close(h)),
         WM_ASK_QUIT => push(Event::Quit),
+        WM_SWITCH => push(Event::Switch(wp.0)),
         WM_ENDSESSION if wp.0 != 0 => crate::taskbar::restore(),
         WM_SETCURSOR => {
             let _ = SetCursor(LoadCursorW(None, if RESIZING.get() { IDC_SIZENS } else { IDC_ARROW }).ok());

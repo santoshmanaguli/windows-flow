@@ -12,12 +12,14 @@
 
 use crate::{
     apps,
+    mesh::{self, Mesh, Shared},
     stage::{frame, moved, Picture, Stage},
     store, taskbar,
 };
 use flow_core::genie::{between, next_count, opacity, rows, Area, FIRST};
 use std::{
     collections::{HashMap, VecDeque},
+    sync::{atomic::Ordering::Relaxed, Arc},
     time::Instant,
 };
 use windows::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
@@ -53,9 +55,23 @@ struct Run {
     /// 0 is the whole window, 1 is inside the icon or at the new place.
     t: f32,
     way: Way,
+    /// Rows it would have without the mesh.
+    count: usize,
     /// Open, and waiting this long for the real window to show itself.
     waiting: Option<f32>,
     frames: Frames,
+    /// The graphics card bends it, on its own thread. We only follow.
+    mesh: Option<Arc<Shared>>,
+    /// The mesh can be seen, so our own picture is no longer needed.
+    taken: bool,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        if let Some(m) = &self.mesh {
+            m.let_go.store(true, Relaxed);
+        }
+    }
 }
 
 /// How one animation went.
@@ -80,6 +96,10 @@ pub struct Genie {
     diary: VecDeque<String>,
     /// Rows for the next animation. None until the first one.
     count: Option<usize>,
+    /// None: not tried yet. Some(None): not to be used.
+    mesh: Option<Option<Mesh>>,
+    /// For `--speed`: rows instead of the mesh.
+    only_rows: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -91,7 +111,8 @@ struct Place {
 impl Genie {
     /// Use so many rows for the next animation.
     pub fn try_rows(&mut self, count: usize) {
-        self.count = Some(count);
+        self.only_rows = count > 0;
+        self.count = Some(count.max(flow_core::genie::ENOUGH));
     }
 
     /// Remember where this window is.
@@ -131,6 +152,9 @@ impl Genie {
         if let Some(r) = self.runs.iter_mut().find(|r| r.window == h) {
             if r.way == Way::In {
                 r.way = Way::Out;
+                if let Some(m) = &r.mesh {
+                    m.inward.store(false, Relaxed);
+                }
             }
             return true;
         }
@@ -149,11 +173,12 @@ impl Genie {
     }
 
     /// The window moved, and not by hand. If it was maximised or the opposite, show it growing.
-    pub fn resized(&mut self, h: HWND, ours: &[HWND]) {
-        let Some(old) = self.places.get(&(h.0 as isize)).copied() else { return };
+    /// True if there is something to see.
+    pub fn resized(&mut self, h: HWND, ours: &[HWND]) -> bool {
+        let Some(old) = self.places.get(&(h.0 as isize)).copied() else { return false };
         let now = unsafe { IsZoomed(h).as_bool() && !IsIconic(h).as_bool() };
         if now == old.zoomed || unsafe { IsIconic(h).as_bool() } {
-            return;
+            return false;
         }
         self.saw(h);
         // Pulled off the top by its title: it is in the hand already.
@@ -161,12 +186,29 @@ impl Genie {
         let held = unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(h, None), &mut gui) }.is_ok()
             && gui.flags.contains(GUI_INMOVESIZE);
         if held {
-            return;
+            return false;
         }
-        if !self.runs.iter().any(|r| r.window == h) {
-            // `start` begins at the old place.
-            self.start(h, Some(old.seen), ours, Way::Zoom);
+        // `start` begins at the old place.
+        !self.runs.iter().any(|r| r.window == h) && self.start(h, Some(old.seen), ours, Way::Zoom)
+    }
+
+    /// Get the graphics card ready before the first window needs it.
+    pub fn warm(&mut self) {
+        if let Some(m) = self.mesh.get_or_insert_with(Mesh::start) {
+            m.warm();
         }
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.runs.is_empty()
+    }
+
+    /// For `--speed`: show this window growing from half its size.
+    pub fn grow(&mut self, h: HWND, ours: &[HWND]) {
+        let r = frame(h);
+        let (x, y) = ((r.right - r.left) / 4, (r.bottom - r.top) / 4);
+        let small = RECT { left: r.left + x, top: r.top + y, right: r.right - x, bottom: r.bottom - y };
+        self.start(h, Some(small), ours, Way::Zoom);
     }
 
     fn start(&mut self, h: HWND, other: Option<RECT>, ours: &[HWND], way: Way) -> bool {
@@ -176,9 +218,25 @@ impl Genie {
             return false;
         }
         let count = if way == Way::Zoom { 1 } else { *self.count.get_or_insert_with(known_count) };
-        let Some(mut run) = Run::new(h, place, other, way, count) else { return false };
+        let main = screen_of(&place) == screen_of(&RECT { right: 1, bottom: 1, ..Default::default() });
+        // On the main screen, and one at a time.
+        let mesh = if way == Way::Zoom || self.only_rows || !main {
+            None
+        } else {
+            self.mesh.get_or_insert_with(Mesh::start).as_mut()
+        };
+        let free = mesh.as_ref().is_some_and(|m| m.free());
+        let Some(mut run) = Run::new(h, place, other, way, if free { 1 } else { count }) else {
+            return false;
+        };
         run.draw();
-        run.stage.show(ours);
+        let below = run.stage.show(ours);
+        if let Some(m) = mesh.filter(|_| free) {
+            let zoomed = place.left <= 0 && place.right >= screen_of(&place).right;
+            let round = if zoomed { 0.0 } else { corner(h) };
+            run.mesh = m.show(h, place, other, way == Way::In, round, (IN, OUT), below);
+            run.count = count;
+        }
         self.runs.push(run);
         true
     }
@@ -191,7 +249,7 @@ impl Genie {
         // On a slow computer rather a little longer than in leaps.
         let dt = dt.min(1.0 / 28.0);
         self.runs.retain_mut(|r| {
-            if r.frames.all > 0 && r.waiting.is_none() {
+            if r.frames.all > 0 && r.waiting.is_none() && r.mesh.is_none() {
                 r.frames.longest = r.frames.longest.max(passed * 1000.0);
             }
             let more = r.step(dt, late);
@@ -204,9 +262,9 @@ impl Genie {
                     Way::Back => "back",
                     Way::Zoom => "to a new size",
                 };
+                let how = if r.mesh.is_some() { "mesh".into() } else { format!("{} rows", r.pictures.len()) };
                 self.diary.push_back(format!(
-                    "{way:<16} {:>3} rows, {:>3} frames, {:>3} late, {:>5.2} ms each, {:>5.1} ms to start, longest {:.0} ms\n",
-                    r.pictures.len(),
+                    "{way:<16} {how:>8}, {:>3} frames, {:>3} late, {:>5.2} ms each, {:>5.1} ms to start, longest {:.0} ms\n",
                     f.all,
                     f.late,
                     f.work / f.all.max(1) as f32,
@@ -217,7 +275,7 @@ impl Genie {
                     self.diary.pop_front();
                 }
             }
-            if !more && alone && r.frames.all > 8 && r.way != Way::Zoom {
+            if !more && alone && r.frames.all > 8 && r.way != Way::Zoom && r.mesh.is_none() {
                 went = Some((r.pictures.len(), r.frames));
             }
             more
@@ -308,7 +366,21 @@ impl Run {
             if way == Way::Zoom { (area(other), area(place)) } else { (area(place), area(other)) };
         let t = if matches!(way, Way::In | Way::Zoom) { 0.0 } else { 1.0 };
         let frames = Frames { start: begin.elapsed().as_secs_f32() * 1000.0, ..Default::default() };
-        Some(Self { window: h, stage, pictures, source, from, to, t, way, waiting: None, frames })
+        Some(Self {
+            window: h,
+            stage,
+            pictures,
+            source,
+            from,
+            to,
+            t,
+            way,
+            waiting: None,
+            frames,
+            mesh: None,
+            taken: false,
+            count,
+        })
     }
 
     /// False when it is over.
@@ -318,6 +390,44 @@ impl Run {
             *t += dt;
             let there = unsafe { !IsIconic(self.window).as_bool() };
             return *t < if there { 0.06 } else { 0.5 };
+        }
+        if let Some(m) = self.mesh.clone() {
+            match m.state.load(Relaxed) {
+                // Our picture stands still meanwhile: the window in its place, or nothing yet.
+                mesh::GETTING_READY => return true,
+                mesh::FAILED => {
+                    self.mesh = None;
+                    while self.pictures.len() < self.count {
+                        let Some(p) = Picture::new(self.stage.surf.hwnd, self.window) else { break };
+                        self.pictures.push(p);
+                    }
+                }
+                state => {
+                    if !self.taken {
+                        self.taken = true;
+                        self.pictures[0].put(RECT::default(), None, 0.0);
+                    }
+                    self.t = m.t();
+                    let ms = |v: &std::sync::atomic::AtomicU32| v.load(Relaxed) as f32 / 1000.0;
+                    self.frames = Frames {
+                        all: m.frames.load(Relaxed),
+                        late: m.late.load(Relaxed),
+                        work: 0.0,
+                        start: ms(&m.start),
+                        longest: ms(&m.longest),
+                    };
+                    return match (state, self.way) {
+                        (mesh::OVER, _) => false,
+                        (mesh::ARRIVED, Way::Back) => false,
+                        (mesh::ARRIVED, _) => {
+                            apps::focus(self.window);
+                            self.waiting = Some(0.0);
+                            true
+                        }
+                        _ => true,
+                    };
+                }
+            }
         }
         self.t = match self.way {
             Way::In => self.t + dt / IN,
@@ -363,6 +473,25 @@ impl Run {
             let (a, b) = ((row.from.0 * tall).round() as i32, (row.from.1 * tall).round() as i32);
             let part = RECT { left: 0, top: a, right: self.source.cx, bottom: b.max(a + 1) };
             picture.put(rect(row.to), Some(part), opacity);
+        }
+    }
+}
+
+/// How round Windows makes the corners of this window, in pixels.
+fn corner(h: HWND) -> f32 {
+    use windows::Win32::{Graphics::Dwm::*, UI::HiDpi::GetDpiForWindow};
+    let mut how = DWMWCP_DEFAULT;
+    unsafe {
+        let size = size_of_val(&how) as u32;
+        // Windows 10 does not know the question, and has no round corners.
+        if DwmGetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw mut how).cast(), size).is_err() {
+            return 0.0;
+        }
+        let f = GetDpiForWindow(h).max(96) as f32 / 96.0;
+        match how {
+            DWMWCP_DONOTROUND => 0.0,
+            DWMWCP_ROUNDSMALL => 4.0 * f,
+            _ => 8.0 * f,
         }
     }
 }

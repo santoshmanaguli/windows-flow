@@ -95,6 +95,8 @@ pub struct Config {
     /// Liquid Glass from 0, clear, to 1, tinted.
     pub glass: f32,
     pub motion: Motion,
+    /// Alt+Tab shows programs, as on macOS.
+    pub switcher: bool,
     /// Show in the menu bar what is playing.
     pub live: bool,
     /// Top left, top right, bottom left, bottom right.
@@ -123,6 +125,7 @@ impl Default for Config {
             look: Look::Auto,
             glass: 0.5,
             motion: Motion::Auto,
+            switcher: true,
             live: true,
             corners: [Corner::Nothing; 4],
             mark: None,
@@ -167,6 +170,7 @@ impl Config {
                 "look" => c.look = Look::NAMES.iter().find(|n| n.1 == value).map_or(c.look, |n| n.0),
                 "glass" => c.glass = number(c.glass, 0.0, 1.0),
                 "motion" => c.motion = Motion::NAMES.iter().find(|n| n.1 == value).map_or(c.motion, |n| n.0),
+                "app_switcher" => c.switcher = flag(c.switcher),
                 "live_activities" => c.live = flag(c.live),
                 k @ ("corner_top_left"
                 | "corner_top_right"
@@ -199,6 +203,7 @@ impl Config {
              \n# auto (as Windows), light or dark\nlook = {}\n\
              \n# Glass from 0 (clear) to 1 (tinted)\nglass = {}\n\
              \n# Animations: auto (as Windows), on or off\nmotion = {}\n\
+             \n# Alt+Tab shows programs, as on macOS\napp_switcher = {}\n\
              \n# Hot corners: nothing, mission_control, desktop, apps, search, notifications or lock\n\
              corner_top_left = {}\ncorner_top_right = {}\ncorner_bottom_left = {}\ncorner_bottom_right = {}\n\
              \n# Search file names in Desktop, Documents and Downloads\nsearch_files = {}\n\
@@ -217,6 +222,7 @@ impl Config {
             self.look.name(),
             self.glass,
             self.motion.name(),
+            self.switcher,
             self.corners[0].key(),
             self.corners[1].key(),
             self.corners[2].key(),
@@ -245,6 +251,7 @@ mod tests {
             auto_hide: true,
             glass: 0.25,
             motion: Motion::On,
+            switcher: false,
             live: false,
             mark: Some(r"D:\pictures\om.png".into()),
             pins: Some(vec![r"C:\a=b\x.exe".into(), "shell:AppsFolder\\X!App".into()]),

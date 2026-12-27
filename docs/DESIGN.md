@@ -28,9 +28,19 @@ transparent and click-through; every way of giving it back undoes that first.
 ## Windows into icons
 
 The compositor can show a live picture of a window, also a minimised one, inside a window of ours (`DwmRegisterThumbnail`).
-The genie is up to 140 such pictures, each showing one row. Each animation is timed, and the next one uses more or fewer
-rows to fit the computer; a slow one moves the window in one piece. The graphics card scales them; we only say where they go. No
-pixels of other programs are read, so there is nothing to copy and nothing to leak.
+
+On the main screen the graphics card bends the window (`mesh.rs`). A thread of its own holds a window outside the screen
+with the live picture in it, has Windows hand that over as a texture (`Windows.Graphics.Capture`), and draws it as a mesh of
+160 rows into a DirectComposition surface, one picture per refresh. The texture stays on the graphics card, is never read
+back or stored, and capturing stops with the movement. Since Windows 11 24H2 a window marked as tool window or as never
+active cannot be captured, so this one has neither mark. It has no title, which keeps it out of every switcher.
+
+Nothing slow may happen during a movement: the main loop puts off housekeeping until it has ended, and questions to
+Explorer, which can take a tenth of a second, are asked on a thread of their own (`Edge` in `taskbar.rs`).
+
+Where this does not work, on other screens, and for a second window at the same time, the genie is up to 140 live pictures,
+each showing one row. Each animation is timed, and the next one uses more or fewer
+rows to fit the computer; a slow one moves the window in one piece. The compositor scales them; we only say where they go.
 
 Coming back and maximising are different: Windows shows the window at its new place first and tells us afterwards. So a
 *stage* (`stage.rs`) is laid over the screen at once, a window of ours holding live pictures of everything as it was, and the
@@ -46,6 +56,12 @@ back by us or the guard.
 version in. The file must match the SHA-256 GitHub names. A running program cannot be overwritten but can be renamed, so
 the old one steps aside as `windows-flow-previous.exe`. The new copy is started with `--after <process>` and waits for the old
 one to give back the taskbar and end. No version is installed twice, so a mislabelled release cannot cause a loop.
+
+## The app switcher
+
+`switcher.rs` takes Alt+Tab with a low-level keyboard hook on a thread that does nothing else, so that typing is never held
+up. It only compares keys with the few it needs while Alt is down; nothing is kept. Windows does not show such a hook the
+keys meant for programs that run as administrator, so there its own switcher appears.
 
 ## What wakes us
 
@@ -125,6 +141,8 @@ search, nearly opaque).
 | `worker.rs` | everything slow |
 | `settings.rs` | the settings window |
 | `genie.rs` | windows flowing into icons |
+| `mesh.rs` | the same on the graphics card |
+| `switcher.rs` | Alt+Tab |
 | `stage.rs`, `mission.rs` | the screen redrawn with live pictures, all windows side by side |
 | `grid.rs` | all apps, newest downloads |
 | `live.rs` | live activities: what plays, timers |

@@ -9,7 +9,11 @@ use std::{
     ffi::c_void,
     os::windows::process::CommandExt,
     process::Command,
-    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicPtr, Ordering},
+        mpsc::{channel, Sender},
+        Arc, Mutex, MutexGuard, OnceLock,
+    },
 };
 use windows::{
     core::{w, PCWSTR},
@@ -178,68 +182,129 @@ pub fn guard(pid: u32) {
 }
 
 /// Space at a screen edge that other windows keep clear of.
+///
+/// Explorer hands out this space, and it answers only when every window has been told. With
+/// a few large windows open that takes a tenth of a second or more, in which nothing of ours
+/// would move. So a thread of its own asks, and tells us when there is an answer.
 pub struct Edge {
-    hwnd: HWND,
+    hwnd: isize,
     top: bool,
-    held: Option<RECT>,
+    shared: Arc<Mutex<Held>>,
+}
+
+#[derive(Default)]
+struct Held {
+    /// What we want: the screen and the size, or nothing.
+    want: Option<(RECT, i32)>,
+    /// What Explorer gave us.
+    got: Option<RECT>,
+}
+
+type Order = (isize, bool, Arc<Mutex<Held>>);
+
+fn asker() -> &'static Sender<Order> {
+    static ASKER: OnceLock<Sender<Order>> = OnceLock::new();
+    ASKER.get_or_init(|| {
+        let (to, from) = channel::<Order>();
+        std::thread::spawn(move || {
+            for (hwnd, top, shared) in from {
+                settle(hwnd, top, &shared);
+            }
+        });
+        to
+    })
+}
+
+/// Bring Explorer's idea of an edge in line with ours.
+fn settle(hwnd: isize, top: bool, shared: &Mutex<Held>) {
+    let (want, got) = {
+        let s = lock(shared);
+        (s.want, s.got)
+    };
+    let hwnd = HWND(hwnd as *mut _);
+    let mut d = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: hwnd,
+        uCallbackMessage: crate::win::WM_EDGE,
+        uEdge: if top { ABE_TOP } else { ABE_BOTTOM },
+        ..Default::default()
+    };
+    unsafe {
+        let Some((screen, size)) = want else {
+            if got.is_some() {
+                SHAppBarMessage(ABM_REMOVE, &mut d);
+                lock(shared).got = None;
+            }
+            return;
+        };
+        d.rc = screen;
+        if got.is_none() {
+            SHAppBarMessage(ABM_NEW, &mut d);
+        }
+        SHAppBarMessage(ABM_QUERYPOS, &mut d);
+        if top {
+            d.rc.bottom = d.rc.top + size;
+        } else {
+            d.rc.top = d.rc.bottom - size;
+        }
+        // Setting the same place again would tell the other bar, which would set its own
+        // again, and so on without end.
+        if got != Some(d.rc) {
+            SHAppBarMessage(ABM_SETPOS, &mut d);
+            lock(shared).got = Some(d.rc);
+            let _ = PostMessageW(Some(hwnd), crate::win::WM_EDGE, WPARAM(1), LPARAM(0));
+        }
+    }
+}
+
+fn lock(m: &Mutex<Held>) -> MutexGuard<'_, Held> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Edge {
     pub fn new(hwnd: HWND, top: bool) -> Self {
-        Self { hwnd, top, held: None }
+        Self { hwnd: hwnd.0 as isize, top, shared: Default::default() }
     }
 
-    fn data(&self) -> APPBARDATA {
-        APPBARDATA {
-            cbSize: size_of::<APPBARDATA>() as u32,
-            hWnd: self.hwnd,
-            uCallbackMessage: crate::win::WM_EDGE,
-            uEdge: if self.top { ABE_TOP } else { ABE_BOTTOM },
-            ..Default::default()
-        }
+    fn ask(&self) {
+        let _ = asker().send((self.hwnd, self.top, self.shared.clone()));
     }
 
-    /// Reserve `size` pixels and return the strip we got.
+    /// Reserve `size` pixels. Returns the strip we have, or will most likely get; if it turns
+    /// out to be another one, `EdgeMoved` follows.
     pub fn hold(&mut self, screen: RECT, size: i32) -> RECT {
-        let mut d = self.data();
-        d.rc = screen;
-        unsafe {
-            if self.held.is_none() {
-                SHAppBarMessage(ABM_NEW, &mut d);
-            }
-            SHAppBarMessage(ABM_QUERYPOS, &mut d);
-            if self.top {
-                d.rc.bottom = d.rc.top + size;
-            } else {
-                d.rc.top = d.rc.bottom - size;
-            }
-            // Setting the same place again would tell the other bar, which would set its
-            // own again, and so on without end.
-            if self.held != Some(d.rc) {
-                self.held = Some(d.rc);
-                SHAppBarMessage(ABM_SETPOS, &mut d);
-                self.held = Some(d.rc);
-            }
-        }
-        d.rc
+        let mut s = lock(&self.shared);
+        s.want = Some((screen, size));
+        let got =
+            s.got.filter(|r| r.bottom - r.top == size && r.right - r.left == screen.right - screen.left);
+        drop(s);
+        self.ask();
+        got.unwrap_or(if self.top {
+            RECT { bottom: screen.top + size, ..screen }
+        } else {
+            // A taskbar that stays has the foot of the screen.
+            let foot = place().filter(|b| b.top > screen.top && b.bottom == screen.bottom);
+            let bottom = foot.map_or(screen.bottom, |b| b.top);
+            RECT { top: bottom - size, bottom, ..screen }
+        })
     }
 
     pub fn release(&mut self) {
-        if self.held.take().is_some() {
-            unsafe {
-                SHAppBarMessage(ABM_REMOVE, &mut self.data());
-            }
+        let mut s = lock(&self.shared);
+        if s.want.take().is_some() || s.got.is_some() {
+            drop(s);
+            self.ask();
         }
+    }
+
+    /// Give the space back before we end. By ourselves, for the thread ends with us.
+    pub fn give_up(&mut self) {
+        lock(&self.shared).want = None;
+        settle(self.hwnd, self.top, &self.shared);
     }
 
     /// Explorer restarted and forgot about us.
     pub fn forget(&mut self) {
-        self.held = None;
-    }
-}
-
-impl Drop for Edge {
-    fn drop(&mut self) {
-        self.release();
+        lock(&self.shared).got = None;
     }
 }

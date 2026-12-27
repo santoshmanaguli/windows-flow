@@ -32,8 +32,17 @@ pub struct Sheet {
 
 impl Sheet {
     pub fn new(title: PCWSTR, material: Material) -> Result<Self> {
+        Self::on(Surface::new(title, true)?, material)
+    }
+
+    /// One that never takes the keyboard.
+    pub fn quiet(title: PCWSTR, material: Material) -> Result<Self> {
+        Self::on(Surface::new(title, false)?, material)
+    }
+
+    fn on(surf: Surface, material: Material) -> Result<Self> {
         Ok(Self {
-            surf: Surface::new(title, true)?,
+            surf,
             open: false,
             opened: Instant::now(),
             show: Spring::new(0.0, 0.16, 1.0),

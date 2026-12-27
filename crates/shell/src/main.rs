@@ -24,6 +24,7 @@ mod grid;
 mod live;
 mod menu;
 #[cfg(windows)]
+mod mesh;
 mod mission;
 #[cfg(windows)]
 mod panel;
@@ -37,6 +38,7 @@ mod stage;
 #[cfg(windows)]
 mod store;
 #[cfg(windows)]
+mod switcher;
 mod taskbar;
 #[cfg(windows)]
 mod text;

@@ -76,6 +76,7 @@ pub enum Act {
     LogOut,
     Notifications,
     FullScreen,
+    Switcher,
     Genie,
     Larger,
     Smaller,
@@ -99,7 +100,7 @@ pub enum Act {
 impl Act {
     pub fn from_id(id: usize) -> Option<Act> {
         use Act::*;
-        const ALL: [Act; 69] = [
+        const ALL: [Act; 70] = [
             AutoUpdate,
             FinishUpdate,
             CheckUpdate,
@@ -141,6 +142,7 @@ impl Act {
             LogOut,
             Notifications,
             FullScreen,
+            Switcher,
             Genie,
             Larger,
             Smaller,

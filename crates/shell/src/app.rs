@@ -15,7 +15,9 @@ use crate::{
     panel::Panel,
     settings::Settings,
     speed::{self, Speed},
-    store, taskbar,
+    store,
+    switcher::{self, Key, Switcher},
+    taskbar,
     update::{self, VERSION},
     wifi,
     wifi::Found,
@@ -53,6 +55,8 @@ const MOVE: usize = 6;
 const UPDATE: usize = 7;
 const QUIET: usize = 8;
 const SECOND: usize = 9;
+const ZOOM: usize = 10;
+const SWITCH: usize = 21;
 /// Between two looks for a new version, in milliseconds.
 const UPDATE_EVERY: u32 = 3 * 60 * 60 * 1000;
 const HOTKEY: i32 = 1;
@@ -179,10 +183,14 @@ unsafe extern "system" fn window_event(
         }
         // Changes of this kind are shown, so they must not wait.
         let zoomed = if IsZoomed(h).as_bool() { h.0 } else { std::ptr::null_mut() };
+        MOVED.store(h.0, Ordering::Relaxed);
+        let dock = Some(HWND(DOCK.load(Ordering::Relaxed)));
         if ZOOMED.swap(zoomed, Ordering::Relaxed) != zoomed {
             win::push(Event::Zoomed(h));
+        } else {
+            // This may be the only word we get, and the window counts as maximised only now.
+            SetTimer(dock, ZOOM, 10, None);
         }
-        MOVED.store(h.0, Ordering::Relaxed);
         if !MOVE_PENDING.swap(true, Ordering::Relaxed) {
             SetTimer(Some(HWND(DOCK.load(Ordering::Relaxed))), MOVE, 90, None);
         }
@@ -221,7 +229,10 @@ struct App {
     mission: Mission,
     grid: Grid,
     live: Live,
+    switcher: Switcher,
     speed: Option<Speed>,
+    /// What waits for the end of a movement.
+    owed: Vec<Event>,
     /// What the Force Quit menu lists.
     force: Vec<(String, HWND)>,
     recent: Vec<Entry>,
@@ -277,7 +288,9 @@ fn run(speed: bool) -> Result<()> {
         mission: Mission::new(),
         grid: Grid::new()?,
         live: Live::new()?,
+        switcher: Switcher::new()?,
         speed: speed.then(Speed::new),
+        owed: Vec::new(),
         force: Vec::new(),
         recent: Vec::new(),
         wants_recent: false,
@@ -296,6 +309,10 @@ fn run(speed: bool) -> Result<()> {
     app.refresh();
     app.arrange();
     app.cx.workers.sound(Sound::Live(app.cx.cfg.live));
+    if app.flows() {
+        app.genie.warm();
+    }
+    switcher::take(app.cx.cfg.switcher && !speed, app.dock.surf.hwnd);
     app.tick();
     if update::possible() {
         // Not in the rush of starting up.
@@ -344,9 +361,23 @@ impl App {
                 }
             }
             let mut news = false;
+            let mut later = Vec::new();
             while let Some(e) = win::next() {
+                if self.can_wait(&e) {
+                    if !later.contains(&e) && !self.owed.contains(&e) {
+                        later.push(e);
+                    }
+                    continue;
+                }
                 news = true;
                 self.handle(e);
+            }
+            self.owed.append(&mut later);
+            if !self.owed.is_empty() && !self.genie.busy() {
+                news = true;
+                for e in std::mem::take(&mut self.owed) {
+                    self.handle(e);
+                }
             }
             self.speed_test();
             if self.quit {
@@ -430,8 +461,14 @@ impl App {
             } else if self.live.sheet.surf.visible && v {
                 self.live.sheet.fade(&self.cx);
             }
+            let s = self.switcher.sheet.step(dt, &self.cx);
+            if self.switcher.sheet.surf.visible && self.switcher.sheet.dirty {
+                self.switcher.paint(&mut self.cx);
+            } else if self.switcher.sheet.surf.visible && s {
+                self.switcher.sheet.fade(&self.cx);
+            }
             let g = self.genie.step(dt, passed, late);
-            moving = d || b || f || m || p || k || g || t || n || q || v;
+            moving = d || b || f || m || p || k || g || t || n || q || v || s;
             if let Some(s) = &mut self.speed {
                 let period = period.unwrap_or(1.0 / 60.0) * 1000.0;
                 s.frame(passed * 1000.0, now.elapsed().as_secs_f32() * 1000.0, period);
@@ -453,8 +490,8 @@ impl App {
             }
         }
         // Give edges back before the taskbar returns.
-        self.dock.edge.release();
-        self.bar.edge.release();
+        self.dock.edge.give_up();
+        self.bar.edge.give_up();
     }
 
     /// The next step of `--speed`.
@@ -486,6 +523,22 @@ impl App {
             speed::Do::Back => {
                 self.settings.sheet.surf.show(true);
                 self.genie.came_back(form, Some(icon), &ours);
+            }
+            // The largest window there is. It stays where it is; only its picture moves.
+            speed::Do::BigIn(rows) | speed::Do::BigBack(rows) | speed::Do::BigZoom(rows) => {
+                let size = |h: &HWND| {
+                    let r = crate::stage::frame(*h);
+                    (r.right - r.left) * (r.bottom - r.top)
+                };
+                if let Some(big) = apps::shown().into_iter().max_by_key(size) {
+                    self.genie.try_rows(rows);
+                    self.genie.saw(big);
+                    match next {
+                        speed::Do::BigIn(_) => self.genie.close(big, icon, &ours),
+                        speed::Do::BigBack(_) => self.genie.came_back(big, Some(icon), &ours),
+                        _ => self.genie.grow(big, &ours),
+                    }
+                }
             }
             speed::Do::Mission(true) => self.act(Act::MissionControl),
             speed::Do::End => {
@@ -541,6 +594,7 @@ impl App {
         }
         let form = self.settings.sheet.surf.hwnd;
         let card = self.live.sheet.surf.hwnd;
+        let row = self.switcher.sheet.surf.hwnd;
         let (grid, stage) = (self.grid.sheet.surf.hwnd, self.mission.window());
         match e {
             Event::Close(h) if h == form => self.settings.sheet.close(),
@@ -858,12 +912,38 @@ impl App {
             Event::Restored(h) => {
                 let icon = self.dock.icon_of(&self.cx, h).filter(|_| self.flows());
                 self.genie.came_back(h, icon, &[dock, bar]);
+                self.make_room(h);
             }
-            Event::Zoomed(h) => {
-                if self.flows() {
-                    self.genie.resized(h, &[dock, bar]);
+            Event::Switch(key) => {
+                if let Some(key) = Key::from(key) {
+                    self.switch(key);
                 }
             }
+            Event::Timer(SWITCH) => {
+                if !self.switcher.going() {
+                    unsafe {
+                        let _ = KillTimer(Some(dock), SWITCH);
+                    }
+                } else if unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } >= 0 {
+                    // Alt was let go where nobody could hear it, as on the lock screen.
+                    self.switch(Key::Choose);
+                } else if !self.switcher.sheet.open {
+                    self.switcher.show(&mut self.cx);
+                }
+            }
+            Event::Move(h, x, y) if h == row => self.switcher.moved(&self.cx, x, y),
+            Event::Click(h, x, y) if h == row => {
+                if self.switcher.click(&self.cx, x, y) {
+                    self.switch(Key::Choose);
+                }
+            }
+            Event::Timer(ZOOM) => {
+                unsafe {
+                    let _ = KillTimer(Some(dock), ZOOM);
+                }
+                self.zoomed(HWND(MOVED.load(Ordering::Relaxed)));
+            }
+            Event::Zoomed(h) => self.zoomed(h),
             Event::Focus(h) => self.focus(h),
             Event::Hotkey(HOTKEY_MISSION) => self.act(Act::MissionControl),
             Event::Hotkey(_) => self.act(Act::Search),
@@ -1026,6 +1106,7 @@ impl App {
                         &mut self.calendar.sheet,
                         &mut self.settings.sheet,
                         &mut self.live.sheet,
+                        &mut self.switcher.sheet,
                     ] {
                         if s.open {
                             s.reglass(&self.cx);
@@ -1142,8 +1223,10 @@ impl App {
         }
         if !self.finder.open {
             let used: Vec<String> = self.dock.targets().map(String::from).collect();
-            let grid = &self.grid;
-            self.cx.keep_icons(|k| used.iter().any(|u| u == k) || grid.uses(k));
+            let (grid, row) = (&self.grid, &self.switcher.all);
+            self.cx.keep_icons(|k| {
+                used.iter().any(|u| u == k) || grid.uses(k) || row.iter().any(|r| r.target == k)
+            });
         }
     }
 
@@ -1191,6 +1274,83 @@ impl App {
                 && !IsIconic(h).as_bool()
                 && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == main
         }
+    }
+
+    /// A key of the app switcher.
+    fn switch(&mut self, key: Key) {
+        if !self.switcher.going() {
+            match key {
+                Key::Next | Key::Back => {
+                    self.close_sheets();
+                    // The order of the windows is the order in which they were used.
+                    let own = Some(self.settings.sheet.surf.hwnd).filter(|_| self.settings.sheet.open);
+                    self.switcher.begin(&mut self.cx, apps::running(), own);
+                    unsafe {
+                        SetTimer(Some(self.dock.surf.hwnd), SWITCH, Switcher::wait(), None);
+                    }
+                }
+                Key::Window => {
+                    // The one used longest ago comes to the front, so this goes round.
+                    let front = unsafe { GetForegroundWindow() };
+                    let all = apps::running();
+                    let mine = all.iter().find(|r| r.windows.contains(&front));
+                    if let Some(last) = mine.and_then(|r| r.windows.last()).filter(|h| **h != front) {
+                        switcher::nothing();
+                        self.focus(*last);
+                    }
+                    return;
+                }
+                _ => return,
+            }
+        }
+        match key {
+            Key::Next => self.switcher.go(1),
+            Key::Back => self.switcher.go(-1),
+            Key::Cancel => self.switcher.end(),
+            Key::Choose => {
+                let to = self.switcher.chosen().and_then(|r| r.windows.first().copied());
+                self.switcher.end();
+                if let Some(h) = to {
+                    switcher::nothing();
+                    self.focus(h);
+                }
+            }
+            Key::Quit => {
+                let all = self.switcher.chosen().map(|r| r.windows.clone()).unwrap_or_default();
+                all.into_iter().for_each(apps::close);
+                self.switcher.drop_chosen(&mut self.cx);
+            }
+            Key::Hide => {
+                let all = self.switcher.chosen().map(|r| r.windows.clone()).unwrap_or_default();
+                all.into_iter().for_each(apps::minimize);
+            }
+            Key::Window => {}
+        }
+    }
+
+    /// Show a window growing or shrinking, if it did.
+    fn zoomed(&mut self, h: HWND) {
+        if self.flows() && self.genie.resized(h, &[self.dock.surf.hwnd, self.bar.surf.hwnd]) {
+            self.make_room(h);
+        }
+    }
+
+    /// A window that comes on stage gets its final size now, unseen behind the stage, and not
+    /// in the middle of the movement.
+    fn make_room(&mut self, h: HWND) {
+        let whole = self.cx.cfg.full_screen && self.is_maximised(h);
+        if self.genie.busy() && (whole != self.immersive) {
+            self.refresh();
+        }
+    }
+
+    /// Work that would make a movement stop. It is done when the movement has ended.
+    fn can_wait(&self, e: &Event) -> bool {
+        self.genie.busy()
+            && matches!(
+                e,
+                Event::Timer(REFRESH | MOVE | FIT | LOOK | CLOCK) | Event::EdgeMoved | Event::Fullscreen
+            )
     }
 
     /// Give the screen to a maximised window, or take our places back.
@@ -1469,6 +1629,10 @@ impl App {
                     genie::give_back();
                 }
             }
+            Act::Switcher => {
+                c.switcher = !c.switcher;
+                switcher::take(c.switcher, self.dock.surf.hwnd);
+            }
             Act::FullScreen => {
                 c.full_screen = !c.full_screen;
                 self.refresh();
@@ -1564,7 +1728,7 @@ fn full_speed() {
 }
 
 /// Seconds between two pictures of the screen, if Windows says.
-fn refresh_period() -> Option<f32> {
+pub fn refresh_period() -> Option<f32> {
     let mut t = DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
     let mut per_second = 0;
     unsafe {

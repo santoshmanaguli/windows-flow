@@ -1,3 +1,4 @@
+$env:FLOW_WARP = 1
 # What try.ps1 does and checks, in order. The screen there is 1024 x 768.
 $bar = [U]::FindWindow("Shell_TrayWnd", $null)
 $down = "$env:USERPROFILE\Downloads"
@@ -122,6 +123,18 @@ Start-Sleep 1; Picture "60-timer-typed"; Press 0x0D; Start-Sleep 2; Picture "61-
 $x = 0..120 | ForEach-Object { 560 + 2 * $_ } # the pill is found by eye in the picture
 Start-Sleep 11; Picture "62-timer-rings"
 
+# Alt+Tab: programs, as on macOS. A quick one changes at once, a slow one shows them.
+function Down($k) { [U]::keybd_event($k, 0, 0, [UIntPtr]::Zero) }
+function Up($k) { [U]::keybd_event($k, 0, 2, [UIntPtr]::Zero) }
+$was = [U]::GetForegroundWindow()
+Down 0x12; Press 0x09; Start-Sleep -Milliseconds 30; Up 0x12; Start-Sleep 2
+$now = [U]::GetForegroundWindow(); Check "Alt+Tab goes to another program" ($now -ne $was -and $now -ne 0)
+Down 0x12; Press 0x09; Start-Sleep 1; Picture "80-switcher"; Press 0x09; Start-Sleep -Milliseconds 400; Picture "81-switcher-next"
+Press 0x1B; Start-Sleep -Milliseconds 300; Up 0x12; Start-Sleep 1
+Check "Escape leaves everything as it was" ([U]::GetForegroundWindow() -eq $now)
+Down 0x12; Press 0x09; Start-Sleep 1; Up 0x12; Start-Sleep 2
+Check "and back again" ([U]::GetForegroundWindow() -eq $was); Picture "82-switched"
+
 Start-Process $Exe -ArgumentList "--quit"; Start-Sleep 3
 Check "it ended" ((Ours "Windows Flow Dock") -eq 0)
 Check "Windows has its animation back" ((Animation) -eq 1)
@@ -167,3 +180,5 @@ Check "the taskbar never shows at the foot of the screen" ($seen -eq 0)
 Start-Process $Exe -ArgumentList "--quit"; Start-Sleep 4
 Check "afterwards it hides by itself again, as before" ([U]::Taskbar($bar, -1) -eq 1)
 [U]::Taskbar($bar, 2) | Out-Null
+
+Say "mesh: $(Get-Content "$data\mesh.txt" -ErrorAction SilentlyContinue)"

@@ -14,30 +14,36 @@ pub enum Do {
     /// Into the dock, in so many rows.
     In(usize),
     Back,
+    /// The same with the picture of the largest window on the screen.
+    BigIn(usize),
+    BigBack(usize),
+    BigZoom(usize),
     Mission(bool),
     End,
 }
 
-/// What starts when, in seconds, and under which name it is written down.
-const PLAN: [(f32, &str, Do); 18] = [
+/// What starts when, in seconds, and under which name it is written down. No rows means the
+/// mesh.
+const PLAN: [(f32, &str, Do); 19] = [
     (0.0, "rest", Do::Nothing),
     (1.0, "dock wave", Do::Dock(0.0)),
     (4.0, "dock leaves", Do::LeaveDock),
     (4.8, "control centre", Do::Panel(true)),
     (5.6, "control centre", Do::Panel(false)),
-    (6.2, "window opens", Do::Settings(true)),
-    (7.2, "in, 1 row", Do::In(1)),
-    (7.9, "out, 1 row", Do::Back),
-    (8.6, "in, 14 rows", Do::In(14)),
-    (9.3, "out, 14 rows", Do::Back),
-    (10.0, "in, 28 rows", Do::In(28)),
-    (10.7, "out, 28 rows", Do::Back),
-    (11.4, "in, 60 rows", Do::In(60)),
-    (12.1, "out, 60 rows", Do::Back),
-    (12.8, "window closes", Do::Settings(false)),
-    (13.4, "mission control", Do::Mission(true)),
-    (14.4, "mission control", Do::Mission(false)),
-    (15.4, "", Do::End),
+    (6.2, "settings open", Do::Settings(true)),
+    (7.2, "small in", Do::In(0)),
+    (8.0, "small out", Do::Back),
+    (8.8, "settings close", Do::Settings(false)),
+    (9.4, "big in", Do::BigIn(0)),
+    (10.2, "big out", Do::BigBack(0)),
+    (11.0, "big in", Do::BigIn(0)),
+    (11.8, "big out", Do::BigBack(0)),
+    (12.6, "big in, 18 rows", Do::BigIn(18)),
+    (13.4, "big out, 18 rows", Do::BigBack(18)),
+    (14.2, "big grows", Do::BigZoom(1)),
+    (14.9, "mission control", Do::Mission(true)),
+    (15.9, "mission control", Do::Mission(false)),
+    (16.9, "", Do::End),
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -92,13 +98,13 @@ impl Speed {
 
     pub fn report(&self, about: &str) -> String {
         let mut text = format!(
-            "{about}\n{:<18}{:>8}{:>8}{:>10}{:>10}{:>10}\n",
+            "{about}\n{:<20}{:>8}{:>8}{:>10}{:>10}{:>10}\n",
             "", "frames", "missed", "ms each", "worst", "longest"
         );
         for (name, s) in self.sums.iter().filter(|s| !s.0.is_empty()) {
             let each = s.work / s.frames.max(1) as f32;
             text += &format!(
-                "{name:<18}{:>8}{:>8}{each:>10.2}{:>10.2}{:>10.1}\n",
+                "{name:<20}{:>8}{:>8}{each:>10.2}{:>10.2}{:>10.1}\n",
                 s.frames, s.missed, s.worst_work, s.worst_gap
             );
         }
