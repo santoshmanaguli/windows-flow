@@ -332,7 +332,8 @@ impl Cx {
     }
 
     fn icon_px(&self) -> i32 {
-        let most = self.cfg.icon_size * self.cfg.magnify * self.scale;
+        // The app switcher shows them larger than a small dock does.
+        let most = (self.cfg.icon_size * self.cfg.magnify).max(104.0) * self.scale;
         (most.clamp(48.0, 256.0) as u32).next_power_of_two() as i32
     }
 
@@ -383,9 +384,22 @@ impl Cx {
     /// Draw the icon of a program or file, unchanged. Only something that has none at all
     /// gets a tile with its first letter.
     pub fn draw_icon(&mut self, c: &mut Canvas, target: &str, name: &str, r: Rect, opacity: f32) {
+        self.draw_icon_dim(c, target, name, r, opacity, 0.0);
+    }
+
+    /// Darkened by `dim`, as when it is pressed.
+    pub fn draw_icon_dim(
+        &mut self,
+        c: &mut Canvas,
+        target: &str,
+        name: &str,
+        r: Rect,
+        opacity: f32,
+        dim: f32,
+    ) {
         let r = r.grow(-r.w * ICON_GAP);
         match self.icon(target) {
-            Icon::Here(i) => return c.image(&i, r, opacity),
+            Icon::Here(i) => return c.image_dim(&i, r, opacity, dim),
             Icon::Coming => return,
             Icon::Missing => {}
         }

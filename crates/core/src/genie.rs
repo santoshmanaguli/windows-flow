@@ -20,9 +20,12 @@ fn ease(t: f32) -> f32 {
 /// The outline of the window at time `t`, for a graphics card that can bend one picture:
 /// `count` + 1 lines from top to foot, each with its height, left and right end.
 pub fn outline(window: Area, icon: Area, t: f32, count: usize) -> Vec<[f32; 3]> {
-    let bend = ease(t / 0.5);
-    let slide = ease((t - 0.2) / 0.8);
-    let (top, foot) = (mix(window[1], icon[1], slide), mix(window[3], icon[3], bend));
+    // Measured on macOS 27, frame by frame: it leans over first, then the foot drops into the
+    // dock, and only then the top follows.
+    let bend = ease(t / 0.62);
+    let drop = ease((t - 0.32) / 0.26);
+    let slide = ease((t - 0.3) / 0.7);
+    let (top, foot) = (mix(window[1], icon[1], slide), mix(window[3], icon[3], drop));
     let deep = (icon[1] - window[1]).max(1.0);
     (0..=count)
         .map(|i| {

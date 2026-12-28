@@ -73,6 +73,12 @@ keys meant for programs that run as administrator, so there its own switcher app
 Programs are told apart there by what a window calls itself for the taskbar (`PKEY_AppUserModel_ID`), so two users of a
 browser are two entries. Chrome does not tell who they are, and we do not read its files, so they get numbers.
 
+## Measured on a Mac
+
+`tools/mac.sh` films a real Mac (macOS 27 on GitHub's `xcode-27` machine): push to the branch `try/mac` and the films arrive
+in the branch `mac-results`. From there come the 0.48 s of the genie and its order (it leans over, the foot drops, the top
+follows), the sizes of the app switcher, and that menus and the switcher are there and gone at once.
+
 ## What wakes us
 
 Windows reports every step of the pointer as an object that moved. Hooked for all programs, that would wake the main loop

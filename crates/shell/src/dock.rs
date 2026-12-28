@@ -425,7 +425,11 @@ impl Dock {
             if i.kind == Kind::Apps {
                 apps_icon(&mut c, r.grow(-r.w * 0.06), show);
             } else {
-                cx.draw_icon(&mut c, &i.target, &i.name, r, show);
+                // Dark under the button and while its menu is open.
+                let asked = self.held && self.asked.as_ref().is_some_and(|a| a.0 == i.target);
+                let pressed = self.carry.as_ref().is_some_and(|c| !c.moving && c.target == i.target);
+                let dim = if asked || pressed { 0.45 } else { 0.0 };
+                cx.draw_icon_dim(&mut c, &i.target, &i.name, r, show, dim);
             }
             if !i.windows.is_empty() {
                 let y = glass.bottom() - glass_h * 0.076;
@@ -519,6 +523,7 @@ impl Dock {
             }
         } else if let Some(i) = self.at(x).map(|i| &self.items[i]).filter(|i| i.pinned) {
             self.carry = Some(Carry { target: i.target.clone(), from: (x, pointer().y), moving: false });
+            self.dirty = true;
             unsafe {
                 SetCapture(self.surf.hwnd);
             }
@@ -595,6 +600,7 @@ impl Dock {
     pub fn drop_line(&mut self, cx: &mut Cx) -> bool {
         let out = self.is_out();
         if let Some(c) = self.carry.take() {
+            self.dirty = true;
             unsafe {
                 let _ = ReleaseCapture();
             }
@@ -743,12 +749,12 @@ impl Dock {
         if i.pinned && self.items.get(n + 1).is_some_and(|i| i.pinned) {
             list = list.add(107, "Move Right", false);
         }
+        if i.target.contains(":\\") {
+            list = list.add(111, "Show in Explorer", false);
+        }
         if !i.windows.is_empty() {
             list = list.line().add(109, "Show All Windows", false).add(110, "Hide", false);
-            list = list.line().add(105, "Quit", false);
-        }
-        if i.target.contains(":\\") {
-            list = list.line().add(111, "Show in Explorer", false);
+            list = list.add(105, "Quit", false);
         }
         self.asked = Some((i.target.clone(), i.windows.clone(), i.pinned));
         (list, at)

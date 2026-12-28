@@ -24,10 +24,15 @@ use windows::{
     },
 };
 
-const ICON: f32 = 76.0;
-const CELL: f32 = 98.0;
-const PAD: f32 = 16.0;
-const LABEL: f32 = 26.0;
+/// All measured on macOS 27.
+const ICON: f32 = 104.0;
+const CELL: f32 = 133.0;
+/// At the two ends, and above and below the icons, where the name stands as well.
+const PAD: f32 = 22.0;
+const ROOM: f32 = 21.0;
+const ROUND: f32 = 52.0;
+/// The frame of the chosen one around its icon.
+const RING: f32 = 7.5;
 /// Whoever is quicker than this knows where he goes, and needs no picture.
 const WAIT: Duration = Duration::from_millis(110);
 
@@ -201,8 +206,10 @@ pub struct Switcher {
 
 impl Switcher {
     pub fn new() -> Result<Self> {
+        let mut sheet = Sheet::quiet(w!("Windows Flow Switcher"), Material::Thick)?;
+        sheet.at_once = true;
         Ok(Self {
-            sheet: Sheet::quiet(w!("Windows Flow Switcher"), Material::Thick)?,
+            sheet,
             all: Vec::new(),
             names: Vec::new(),
             icons: Vec::new(),
@@ -320,7 +327,7 @@ impl Switcher {
         let f = cx.scale;
         let n = self.all.len().max(1) as f32;
         let cell = self.cell_size(cx);
-        let (w, h) = (n * cell + 2.0 * PAD * f, cell + (2.0 * PAD + LABEL) * f);
+        let (w, h) = (n * cell + 2.0 * PAD * f, cell + 2.0 * ROOM * f);
         // A name longer than the row still has to fit.
         let w = w.max(220.0 * f);
         let s = cx.screen;
@@ -340,7 +347,7 @@ impl Switcher {
     fn cell(&self, cx: &Cx, i: usize) -> Rect {
         let (f, g, s) = (cx.scale, self.sheet.glass(cx), self.cell_size(cx));
         let x = g.x + (g.w - s * self.all.len() as f32) / 2.0;
-        Rect::new(x + i as f32 * s, g.y + PAD * f, s, s)
+        Rect::new(x + i as f32 * s, g.y + ROOM * f, s, s)
     }
 
     fn at(&self, cx: &Cx, x: i32, y: i32) -> Option<usize> {
@@ -379,14 +386,15 @@ impl Switcher {
             (_, Some(h)) if users[hot] > 0 => Some(title(h)),
             _ => names.get(hot).map(|n| if count > 1 { format!("{n}  \u{2195}") } else { n.clone() }),
         };
-        self.sheet.paint(cx, Some(30.0 * cx.scale), |c, cx, _, g| {
+        self.sheet.paint(cx, Some(ROUND * cx.scale), |c, cx, _, g| {
             let (f, ink) = (cx.scale, cx.ink());
             for (i, r) in cells.iter().enumerate() {
-                if i == hot {
-                    c.rrect(r.grow(-1.0 * f), 20.0 * f, ink.alpha(0.16));
-                }
                 let s = r.w * ICON / CELL;
                 let icon = Rect::new(r.x + (r.w - s) / 2.0, r.y + (r.h - s) / 2.0, s, s);
+                if i == hot {
+                    let ring = r.w * RING / CELL;
+                    c.rrect(icon.grow(ring), s * 0.24 + ring, ink.alpha(0.26));
+                }
                 cx.draw_icon(c, &icons[i], &names[i], icon, 1.0);
                 if users[i] > 0 {
                     let d = s * 0.36;
@@ -403,7 +411,7 @@ impl Switcher {
                 let m = cx.text.get(name, 13.0 * f, true, g.w - 24.0 * f);
                 let w = m.w as f32;
                 let x = (r.x + (r.w - w) / 2.0).clamp(g.x + 12.0 * f, (g.right() - w - 12.0 * f).max(g.x));
-                c.mask(&m, x, r.bottom() + 9.0 * f, ink);
+                c.mask(&m, x, r.bottom() - 6.0 * f, ink);
             }
         });
     }
