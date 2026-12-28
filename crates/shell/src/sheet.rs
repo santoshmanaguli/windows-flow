@@ -24,6 +24,8 @@ pub struct Sheet {
     material: Material,
     strip: Vec<u32>,
     pos: (i32, i32),
+    /// There and gone at once, as menus are on macOS.
+    pub at_once: bool,
     /// Comes up from the dock instead of down from the bar.
     upward: bool,
     /// Its picture has to be painted again. Coming and going needs no painting.
@@ -49,6 +51,7 @@ impl Sheet {
             material,
             strip: Vec::new(),
             pos: (0, 0),
+            at_once: false,
             upward: false,
             dirty: false,
         })
@@ -69,7 +72,7 @@ impl Sheet {
         self.upward = upward;
         self.open = true;
         self.opened = Instant::now();
-        self.show.snap(0.0);
+        self.show.snap(self.at_once as u8 as f32);
         self.show.target = 1.0;
         self.dirty = true;
     }
@@ -132,7 +135,7 @@ impl Sheet {
     }
 
     pub fn step(&mut self, dt: f32, cx: &Cx) -> bool {
-        if cx.calm {
+        if cx.calm || self.at_once {
             self.show.snap(self.show.target);
         }
         let busy = self.show.step(dt);

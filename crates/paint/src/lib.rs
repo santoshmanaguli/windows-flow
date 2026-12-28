@@ -337,6 +337,12 @@ impl<'a> Canvas<'a> {
 
     /// Draw a picture scaled into `r`.
     pub fn image(&mut self, img: &Image, r: Rect, opacity: f32) {
+        self.image_dim(img, r, opacity, 0.0);
+    }
+
+    /// The same, darkened by `dim`, where 1 is black.
+    pub fn image_dim(&mut self, img: &Image, r: Rect, opacity: f32, dim: f32) {
+        let light = ((1.0 - dim.clamp(0.0, 1.0)) * 256.0) as u32;
         if r.w < 1.0 || r.h < 1.0 || opacity <= 0.0 {
             return;
         }
@@ -361,6 +367,7 @@ impl<'a> Canvas<'a> {
                 if s >> 24 == 0 {
                     continue;
                 }
+                let s = if light == 256 { s } else { s & 0xff00_0000 | scale(s, light) & 0x00ff_ffff };
                 let edge = ky * kx;
                 let kk = if edge >= 1.0 { k } else { (k as f32 * edge) as u32 };
                 *p = over(*p, if kk == 256 { s } else { scale(s, kk) });

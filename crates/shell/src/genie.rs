@@ -27,8 +27,8 @@ use std::{
 use windows::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
 /// Seconds to go in, to come out, and to change size.
-const IN: f32 = 0.42;
-const OUT: f32 = 0.36;
+const IN: f32 = 0.48;
+const OUT: f32 = 0.46;
 const ZOOM: f32 = 0.32;
 /// Nobody waits longer than this for the mesh.
 const LONG: f32 = 0.25;

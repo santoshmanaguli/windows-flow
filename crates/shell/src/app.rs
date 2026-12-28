@@ -852,6 +852,7 @@ impl App {
                 let (list, at) = self.dock.menu(&self.cx, x);
                 self.from_dock = true;
                 self.dock.held = true;
+                self.dock.dirty = true;
                 self.menu.open(&mut self.cx, list, at);
             }
             Event::Middle(h, x, _) if h == dock => self.dock.new_window(x),
@@ -1054,6 +1055,7 @@ impl App {
 
     fn release_dock(&mut self) {
         self.dock.held = false;
+        self.dock.dirty = true;
         self.dock.left();
         self.bar.open = None;
         self.bar.dirty = true;

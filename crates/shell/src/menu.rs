@@ -91,8 +91,10 @@ pub struct Menu {
 
 impl Menu {
     pub fn new() -> Result<Self> {
+        let mut sheet = Sheet::new(w!("Windows Flow Menu"), Material::Thick)?;
+        sheet.at_once = true;
         Ok(Self {
-            sheet: Sheet::new(w!("Windows Flow Menu"), Material::Thick)?,
+            sheet,
             list: Vec::new(),
             at: At { x: 0, y: 0, upward: false, centred: false },
             hot: None,
