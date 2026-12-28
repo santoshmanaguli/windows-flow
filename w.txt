@@ -1,0 +1,8 @@
+2147483630 Window Server Cursor 88 89 23 22
+2147483630 Window Server StatusIndicator 1002 -6 28 28
+2147483630 Window Server StatusIndicator 1002 -6 28 28
+0 TextEdit  0 -32 1024 32
+0 TextEdit two.txt 0 0 1024 768
+-2147483622 WindowManager Fullscreen Backdrop 0 0 1024 768
+-2147483624 WindowManager Wallpaper 0 0 1024 768
+-2147483626 Window Server Display 1 Backstop 0 0 1024 768

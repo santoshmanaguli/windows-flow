@@ -1,0 +1,42 @@
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+runner
+trusted true capture true (0.0, 0.0, 1024.0, 768.0) 1.0 (0.0, 63.0, 1024.0, 674.0) 60
+2147483630 Window Server StatusIndicator 1000 1 28 28
+2147483630 Window Server StatusIndicator 1000 1 28 28
+24 Window Server Menubar 0 0 1024 30
+20 Dock Dock 0 0 1024 768
+-2147483603 Finder  0 0 1024 768
+-2147483624 WindowManager Wallpaper 0 0 1024 768
+-2147483626 Window Server Display 1 Backstop 0 0 1024 768
+24 Window Server Menubar 0 0 1024 30
+20 Dock Dock 0 0 1024 768
+0 TextEdit two.txt 108 85 673 439
+0 Notes  275 69 475 600
+0 Notes Notes 12 39 1000 660
+0 Calculator Calculator 62 354 230 408
+0 TextEdit one.txt 79 56 673 439
+-2147483603 Finder  0 0 1024 768
+-2147483624 WindowManager Wallpaper 0 0 1024 768
+-2147483626 Window Server Display 1 Backstop 0 0 1024 768
+-rw-------  1 runner  staff  1215585 Dec 28 06:35 40-mission.mov
+2147483630 Window Server Cursor 5 5 28 40
+24 Window Server Menubar 0 0 1024 30
+20 Dock Dock 0 0 1024 768
+0 TextEdit two.txt 108 85 673 439
+-rw-------  1 runner  staff  616714 Dec 28 06:35 42-fullscreen.mov
+-rw-------  1 runner  staff  93672 Dec 28 06:35 44-fullscreen-back.mov
+2147483630 Window Server StatusIndicator 1002 -6 28 28
+2147483630 Window Server StatusIndicator 1002 -6 28 28
+0 TextEdit  0 -32 1024 32
+0 TextEdit two.txt 0 0 1024 768
+-2147483622 WindowManager Fullscreen Backdrop 0 0 1024 768
+-2147483624 WindowManager Wallpaper 0 0 1024 768
+-2147483626 Window Server Display 1 Backstop 0 0 1024 768
+-rw-------  1 runner  staff  100340 Dec 28 06:35 46-green.mov
+front at -32 1024 32 
+-rw-r--r--  1 runner  staff  119061 Dec 28 06:39 47-double.mov
+-rw-r--r--  1 runner  staff  22460 Dec 28 06:54 50-tile.mov
+0 TextEdit  0 -32 1024 32
+0 TextEdit two.txt 0 0 1024 768
