@@ -1,0 +1,55 @@
+# Windows Flow settings. Save the file, then restart Windows Flow.
+
+# Dock
+icon_size = 48
+magnify = 1.7
+auto_hide = false
+
+# Maximised windows use the whole screen, dock and bar come at its edges
+full_screen = true
+
+# Minimised windows flow into their icon in the dock
+genie = true
+
+# Keep the Windows taskbar beside the dock
+keep_taskbar = false
+
+# Menu bar
+menu_bar = true
+clock_24h = false
+battery_percent = false
+live_activities = true
+# Top left: empty is the icon of Windows, or wave, or a picture
+mark = 
+
+# auto (as Windows), light or dark
+look = auto
+
+# Glass from 0 (clear) to 1 (tinted)
+glass = 0.5
+
+# Animations: auto (as Windows), on or off
+motion = on
+
+# Alt+Tab shows programs, as on macOS
+app_switcher = true
+
+# Start with Windows
+open_at_login = true
+
+# Hot corners: nothing, mission_control, desktop, apps, search, notifications or lock
+corner_top_left = nothing
+corner_top_right = nothing
+corner_bottom_left = nothing
+corner_bottom_right = nothing
+
+# Search file names in Desktop, Documents and Downloads
+search_files = true
+
+# Fetch new versions from GitHub
+auto_update = true
+
+# Pinned apps, left to right
+pins_set = true
+pin = C:\Windows\explorer.exe
+pin = C:\Users\runneradmin\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Microsoft Edge.lnk

@@ -1,0 +1,96 @@
+Microsoft Windows Server 2025 Datacenter, session 2, screen {Width=1024, Height=768}
+display: Microsoft Hyper-V Video; minimise animation of Windows: 1
+ok    the dock is there
+ok    the minimise animation of Windows is off
+film 03-minimise at 68 130 178 237 301 380 444 508 572 635 715 791 826 874 920 953 ms
+ok    minimised
+film 04-dock-click at 48 142 207 299 377 440 519 598 645 709 771 805 853 884 931 979 ms
+ok    open again
+film 05-restore-by-windows at 36 83 146 222 290 362 440 503 550 598 646 706 770 805 851 899 ms
+film 06-maximise at 56 124 203 281 359 406 470 520 581 615 663 724 774 822 869 918 ms
+film 07-unmaximise at 48 96 175 237 283 350 410 474 566 603 648 696 744 775 822 854 ms
+ok    no stage is left over
+film 10-mission at 36 100 148 212 261 321 383 434 ms
+ok    Mission Control is open
+ok    Escape closes it
+ok    the hot corner opens it
+ok    settings are open
+ok    another window can cover the settings
+ok    Alt+Tab goes to the settings
+settings at 158 131
+brightness: light 0.9019608, dark 0.3039216, light again 0.9019608
+ok    the look follows Windows
+ok    the red dot closes the settings
+pins before: pin = C:\Windows\explorer.exe | pin = C:\Users\runneradmin\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Microsoft Edge.lnk
+pins after: pin = C:\Users\runneradmin\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Microsoft Edge.lnk | pin = C:\Windows\explorer.exe
+ok    dragging changes the order
+ok    Force Quit asks first
+ok    Force Quit ends the program
+ok    a click in Mission Control goes to that window
+ok    an icon carried away leaves the dock
+ok    Alt+Tab goes to another program
+ok    Escape leaves everything as it was
+ok    and back again
+ok    Alt+Tab goes to the other user of Chrome
+ok    and back
+ok    the arrow down goes to its other window
+ok    it ended
+ok    Windows has its animation back
+ok    the taskbar is there
+ok    the taskbar is hidden
+ok    the animation is off again
+ok    after a kill the taskbar is there
+ok    after a kill Windows has its animation
+Windows Flow 0.8.80, 64.0 Hz, 1024x768 at 100%, animations on
+
+                      frames  missed   ms each     worst   longest
+rest                      57       4      0.36     12.08      31.8
+dock wave                161      30      0.55      1.19      31.9
+dock leaves               41       7      0.20      0.58      31.4
+control centre            76      14      0.11      3.18      69.2
+settings open             57       6      0.03      0.22      39.0
+small in                  45       5      0.16      1.73      31.3
+small out                 43       7      0.12      1.85      31.7
+settings close            35       4      0.09      1.56      31.7
+big in                    91      12      0.20      4.49      32.9
+big out                   78      21      0.25      4.74      46.3
+big in, whole             44       6      0.22      5.32      36.1
+big out, whole            37      14      0.18      2.75      33.1
+big grows                 43       1      0.20      5.24      30.2
+several in                33      11      0.55      8.39      35.5
+several out               43       6      0.50      9.77      41.4
+mission control           91      29      0.82     10.36      50.4
+ok    the speed test wrote its report
+ok    with animations on, although Windows has them off
+ok    the taskbar never shows at the foot of the screen
+ok    afterwards it hides by itself again, as before
+film 85-win-d at 36 97 162 210 270 320 367 415 476 526 574 619 683 746 809 857 ms
+ok    Win+D: they go together
+film 86-win-d-back at 39 83 145 192 272 351 414 461 523 585 636 667 699 746 793 824 ms
+ok    and come together
+film 87-fingers-down at 46 98 175 268 331 394 472 534 597 676 723 801 849 929 1040 1089 1134 1179 1243 1305 1369 1416 1479 1513 ms
+ok    three fingers down: Windows moves them, and we do not do it again
+film 88-fingers-up at 51 113 191 269 359 427 476 571 666 729 793 855 933 968 1016 1062 ms
+ok    three fingers up: they come together
+film 89-hasty at 83 147 209 272 336 398 462 525 589 636 698 748 826 875 922 969 ms
+ok    there and back in haste
+ok    one of several comes alone, in its funnel
+free: {X=0,Y=28,Width=1024,Height=659}
+0 0 400 768 | 400 0 1024 768
+ok    two windows side by side get the whole screen
+0 28 400 687
+ok    the one that is left makes room for the bar again
+ok    it starts with Windows
+ok    no stage is left over after all that
+together in      4 at once,  15 frames,   8 late,                  1.3 ms to start, longest 61 ms
+together back    4 at once,  14 frames,   7 late,                  7.4 ms to start, longest 91 ms
+together back    4 at once,  12 frames,  10 late,                 11.6 ms to start, longest 67 ms
+together back    4 at once,  12 frames,   9 late,                 34.7 ms to start, longest 69 ms
+together in      4 at once,  16 frames,   8 late,                  4.0 ms to start, longest 40 ms
+back                 mesh,  18 frames,   9 late,  0.00 ms each,  63.6 ms to start, longest 47 ms
+back                 mesh,  28 frames,   2 late,  0.00 ms each,  95.7 ms to start, longest 31 ms
+into the dock        mesh,  22 frames,   8 late,  0.00 ms each,  62.8 ms to start, longest 47 ms
+
+mesh: 
+ok    no crash
+0 wrong
