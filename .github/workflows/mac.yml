@@ -1,0 +1,22 @@
+name: mac
+# Films how a real Mac moves, to compare with. Only a push to the branch try/mac starts it,
+# and its pictures go to the branch mac-results.
+on:
+  push:
+    branches: ["try/mac"]
+permissions:
+  contents: write
+jobs:
+  film:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/mac.sh out
+      - if: always()
+        run: |
+          cd out && git init -q -b mac-results && git add -A
+          git -c user.name=build -c user.email=build@users.noreply.github.com commit -qm "$GITHUB_SHA"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" mac-results
+        env:
+          GH_TOKEN: ${{ github.token }}
