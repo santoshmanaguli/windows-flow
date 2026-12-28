@@ -97,6 +97,8 @@ pub struct Config {
     pub motion: Motion,
     /// Alt+Tab shows programs, as on macOS.
     pub switcher: bool,
+    /// Start with Windows.
+    pub login: bool,
     /// Show in the menu bar what is playing.
     pub live: bool,
     /// Top left, top right, bottom left, bottom right.
@@ -126,6 +128,7 @@ impl Default for Config {
             glass: 0.5,
             motion: Motion::Auto,
             switcher: true,
+            login: true,
             live: true,
             corners: [Corner::Nothing; 4],
             mark: None,
@@ -171,6 +174,7 @@ impl Config {
                 "glass" => c.glass = number(c.glass, 0.0, 1.0),
                 "motion" => c.motion = Motion::NAMES.iter().find(|n| n.1 == value).map_or(c.motion, |n| n.0),
                 "app_switcher" => c.switcher = flag(c.switcher),
+                "open_at_login" => c.login = flag(c.login),
                 "live_activities" => c.live = flag(c.live),
                 k @ ("corner_top_left"
                 | "corner_top_right"
@@ -204,6 +208,7 @@ impl Config {
              \n# Glass from 0 (clear) to 1 (tinted)\nglass = {}\n\
              \n# Animations: auto (as Windows), on or off\nmotion = {}\n\
              \n# Alt+Tab shows programs, as on macOS\napp_switcher = {}\n\
+             \n# Start with Windows\nopen_at_login = {}\n\
              \n# Hot corners: nothing, mission_control, desktop, apps, search, notifications or lock\n\
              corner_top_left = {}\ncorner_top_right = {}\ncorner_bottom_left = {}\ncorner_bottom_right = {}\n\
              \n# Search file names in Desktop, Documents and Downloads\nsearch_files = {}\n\
@@ -223,6 +228,7 @@ impl Config {
             self.glass,
             self.motion.name(),
             self.switcher,
+            self.login,
             self.corners[0].key(),
             self.corners[1].key(),
             self.corners[2].key(),
@@ -252,6 +258,7 @@ mod tests {
             glass: 0.25,
             motion: Motion::On,
             switcher: false,
+            login: false,
             live: false,
             mark: Some(r"D:\pictures\om.png".into()),
             pins: Some(vec![r"C:\a=b\x.exe".into(), "shell:AppsFolder\\X!App".into()]),

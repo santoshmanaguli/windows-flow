@@ -134,6 +134,21 @@ Check "Escape leaves everything as it was" ([U]::GetForegroundWindow() -eq $now)
 Down 0x12; Press 0x09; Start-Sleep 1; Up 0x12; Start-Sleep 2
 Check "and back again" ([U]::GetForegroundWindow() -eq $was); Picture "82-switched"
 
+# Two users of Chrome, one of them with two windows.
+$chrome = "C:\Program Files\Google\Chrome\Application\chrome.exe"
+$opts = "--no-first-run --no-default-browser-check --user-data-dir=C:\two-users --window-size=700,450"
+Start-Process $chrome "$opts --profile-directory=Default --new-window https://example.com/one"; Start-Sleep 9
+Start-Process $chrome "$opts --profile-directory=`"Profile 1`" --new-window https://example.com/two"; Start-Sleep 7
+Start-Process $chrome "$opts --profile-directory=`"Profile 1`" --new-window https://example.com/three"; Start-Sleep 6
+$third = [U]::GetForegroundWindow()
+Down 0x12; Press 0x09; Start-Sleep 1; Picture "83-two-users"; Up 0x12; Start-Sleep 2
+$first = [U]::GetForegroundWindow(); Check "Alt+Tab goes to the other user of Chrome" ($first -ne $third -and $first -ne 0)
+Down 0x12; Press 0x09; Start-Sleep -Milliseconds 30; Up 0x12; Start-Sleep 2
+Check "and back" ([U]::GetForegroundWindow() -eq $third)
+Down 0x12; Press 0x09; Press 0x25; Start-Sleep -Milliseconds 400; Press 0x28; Start-Sleep 1; Picture "84-windows"; Up 0x12; Start-Sleep 2
+$second = [U]::GetForegroundWindow(); Check "the arrow down goes to its other window" ($second -ne $third -and $second -ne $first)
+Get-Process chrome | Stop-Process -Force; Start-Sleep 2
+
 Start-Process $Exe -ArgumentList "--quit"; Start-Sleep 3
 Check "it ended" ((Ours "Windows Flow Dock") -eq 0)
 Check "Windows has its animation back" ((Animation) -eq 1)
@@ -227,6 +242,27 @@ Film "89-hasty" { Press 0x5B, 0x44; Press 0x5B, 0x44 }; Start-Sleep 1
 Check "there and back in haste" (-not [U]::IsIconic($h) -and -not [U]::IsIconic($c))
 Press 0x5B, 0x44; Start-Sleep 2; [U]::ShowWindowAsync($h, 9) | Out-Null; Start-Sleep 2
 Check "one of several comes alone, in its funnel" (-not [U]::IsIconic($h) -and [U]::IsIconic($c) -and (Lines "back") -eq 1)
+# Two windows side by side have the whole screen, as in Split View.
+[U]::ShowWindowAsync($h, 9) | Out-Null; [U]::ShowWindowAsync($c, 9) | Out-Null; Start-Sleep 1
+Get-Process mspaint -ErrorAction SilentlyContinue | Stop-Process
+(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }; Start-Sleep 1
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class F { [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, R2, B; }
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out R r, int n);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+  public static string At(IntPtr h) { R r; DwmGetWindowAttribute(h, 9, out r, 16); return r.L + " " + r.T + " " + r.R2 + " " + r.B; }
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
+  public static void Put(IntPtr h, int l, int t, int r, int b) { R o, i; GetWindowRect(h, out o); DwmGetWindowAttribute(h, 9, out i, 16); SetWindowPos(h, IntPtr.Zero, l - (i.L - o.L), t - (i.T - o.T), (r - l) + (i.L - o.L) + (o.R2 - i.R2), (b - t) + (i.T - o.T) + (o.B - i.B), 4); } }
+"@
+$n = Start-Process notepad -PassThru; $g = Main-Window $n; Start-Sleep 1
+$area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; Say "free: $area"
+[F]::Put($h, 0, $area.Top, 400, $area.Bottom); [F]::Put($g, 400, $area.Top, 1024, $area.Bottom); Start-Sleep 3
+Picture "90-side-by-side"; Say "$([F]::At($h)) | $([F]::At($g))"
+Check "two windows side by side get the whole screen" (([F]::At($h)) -eq "0 0 400 768" -and ([F]::At($g)) -eq "400 0 1024 768")
+[U]::ShowWindowAsync($g, 6) | Out-Null; Start-Sleep 3; Picture "91-one-left"; Say "$([F]::At($h))"
+Check "the one that is left makes room for the bar again" (([F]::At($h)) -match "^0 [1-9]")
+Check "it starts with Windows" ((Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run")."Windows Flow" -match "windows-flow")
 Check "no stage is left over after all that" ((Ours "Windows Flow Window") -eq 0)
 Say (Get-Content "$data\animations.txt" -Raw); if ([T]::said) { Say "touch: $([T]::said)" }
 Start-Process $Exe -ArgumentList "--quit"; Start-Sleep 4

@@ -6,12 +6,12 @@
 //! lets everything else through untouched.
 
 use crate::{
-    apps::Running,
+    apps::{Badge, Running},
     cx::{Cx, Material},
     sheet::Sheet,
-    win::WM_SWITCH,
+    win::{from_wide, WM_SWITCH},
 };
-use flow_paint::Rect;
+use flow_paint::{Color, Rect};
 use std::{
     sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed},
     time::{Duration, Instant},
@@ -42,12 +42,15 @@ pub enum Key {
     Hide,
     /// The next window of the same program.
     Window,
+    /// Through the windows of the chosen program.
+    Up,
+    Down,
 }
 
 impl Key {
     pub fn from(n: usize) -> Option<Self> {
         use Key::*;
-        [Next, Back, Choose, Cancel, Quit, Hide, Window].into_iter().find(|k| *k as usize == n)
+        [Next, Back, Choose, Cancel, Quit, Hide, Window, Up, Down].into_iter().find(|k| *k as usize == n)
     }
 }
 
@@ -115,6 +118,8 @@ unsafe fn ours(k: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
         VK_OEM_3 if alt && !going && !held(VK_CONTROL) => Some(Key::Window),
         VK_RIGHT if going => Some(Key::Next),
         VK_LEFT if going => Some(Key::Back),
+        VK_UP if going => Some(Key::Up),
+        VK_DOWN if going => Some(Key::Down),
         VK_ESCAPE if going => Some(Key::Cancel),
         VK_Q if going => Some(Key::Quit),
         VK_H if going => Some(Key::Hide),
@@ -150,6 +155,12 @@ pub fn nothing() {
     }
 }
 
+fn title(h: HWND) -> String {
+    let mut buf = [0u16; 200];
+    let n = unsafe { GetWindowTextW(h, &mut buf) };
+    from_wide(&buf[..n.max(0) as usize])
+}
+
 fn pointer() -> (i32, i32) {
     let mut p = POINT::default();
     unsafe {
@@ -175,7 +186,13 @@ pub struct Switcher {
     pub sheet: Sheet,
     pub all: Vec<Running>,
     names: Vec<String>,
+    /// What to take the icons from.
+    pub icons: Vec<String>,
+    /// Number of the user, where the same program is there for several. 0 is none.
+    users: Vec<usize>,
     hot: usize,
+    /// Which window of the chosen one. None is the last used, and shows the program's name.
+    window: Option<usize>,
     /// Going through them, perhaps not to be seen yet.
     since: Option<Instant>,
     /// The pointer lay here when it opened. It chooses only once it moves.
@@ -188,7 +205,10 @@ impl Switcher {
             sheet: Sheet::quiet(w!("Windows Flow Switcher"), Material::Thick)?,
             all: Vec::new(),
             names: Vec::new(),
+            icons: Vec::new(),
+            users: Vec::new(),
             hot: 0,
+            window: None,
             since: None,
             pointer: (0, 0),
         })
@@ -202,16 +222,41 @@ impl Switcher {
     /// `own` is our settings window, if it is open.
     pub fn begin(&mut self, cx: &mut Cx, mut all: Vec<Running>, own: Option<HWND>) {
         self.names = all.iter().map(|r| cx.names.get(&r.target)).collect();
+        self.icons = all.iter().map(|r| r.target.clone()).collect();
+        self.users = vec![0; all.len()];
+        for (i, r) in all.iter().enumerate() {
+            // One of several users of a browser, or a web page with an icon of its own.
+            let shared = all.iter().filter(|o| o.target == r.target).count() > 1;
+            let page = r.key.contains("_crx_");
+            if shared && !page {
+                // Always the same number for the same one, whoever is in front.
+                let before = |o: &&Running| o.target == r.target && !o.key.contains("_crx_") && o.key < r.key;
+                self.users[i] = 1 + all.iter().filter(before).count();
+            }
+            if !shared && !page {
+                continue;
+            }
+            let Some(badge) = r.windows.first().and_then(|h| Badge::of(*h)) else { continue };
+            if !badge.name.is_empty() {
+                self.names[i] = badge.name;
+            }
+            if let Some(icon) = badge.icon {
+                self.icons[i] = icon;
+            }
+        }
         if let Some(i) = own.and_then(|h| all.iter().position(|r| r.windows.contains(&h))) {
             self.names[i] = "Windows Flow Settings".into();
         } else if let Some(h) = own {
             let target = crate::update::home().to_string_lossy().into_owned();
             let at = below(h, &all);
+            self.icons.insert(at, target.clone());
+            self.users.insert(at, 0);
             all.insert(at, Running { key: target.to_lowercase(), target, windows: vec![h] });
             self.names.insert(at, "Windows Flow Settings".into());
         }
         self.all = all;
         self.hot = 0;
+        self.window = None;
         self.since = Some(Instant::now());
         self.pointer = pointer();
     }
@@ -220,8 +265,22 @@ impl Switcher {
         let n = self.all.len() as isize;
         if n > 0 {
             self.hot = (self.hot as isize + by).rem_euclid(n) as usize;
+            self.window = None;
             self.sheet.dirty = self.sheet.open;
         }
+    }
+
+    /// Another window of the chosen program.
+    pub fn window(&mut self, by: isize) {
+        let n = self.chosen().map_or(0, |r| r.windows.len()) as isize;
+        if n > 1 {
+            self.window = Some((self.window.unwrap_or(0) as isize + by).rem_euclid(n) as usize);
+            self.sheet.dirty = self.sheet.open;
+        }
+    }
+
+    pub fn chosen_window(&self) -> Option<HWND> {
+        self.chosen()?.windows.get(self.window.unwrap_or(0)).copied()
     }
 
     pub fn chosen(&self) -> Option<&Running> {
@@ -233,6 +292,9 @@ impl Switcher {
         if self.hot < self.all.len() {
             self.all.remove(self.hot);
             self.names.remove(self.hot);
+            self.icons.remove(self.hot);
+            self.users.remove(self.hot);
+            self.window = None;
             self.hot = self.hot.min(self.all.len().saturating_sub(1));
         }
         if self.sheet.open && !self.all.is_empty() {
@@ -292,6 +354,7 @@ impl Switcher {
         }
         if let Some(i) = self.at(cx, x, y).filter(|i| *i != self.hot) {
             self.hot = i;
+            self.window = None;
             self.sheet.dirty = true;
         }
     }
@@ -299,13 +362,23 @@ impl Switcher {
     /// Clicked on a program?
     pub fn click(&mut self, cx: &Cx, x: i32, y: i32) -> bool {
         let at = self.at(cx, x, y);
+        if at.is_some_and(|i| i != self.hot) {
+            self.window = None;
+        }
         self.hot = at.unwrap_or(self.hot);
         at.is_some()
     }
 
     pub fn paint(&mut self, cx: &mut Cx) {
         let cells: Vec<Rect> = (0..self.all.len()).map(|i| self.cell(cx, i)).collect();
-        let (all, names, hot) = (&self.all, &self.names, self.hot);
+        let (icons, names, users, hot) = (&self.icons, &self.names, &self.users, self.hot);
+        let count = self.chosen().map_or(0, |r| r.windows.len());
+        let label = match (self.window, self.chosen_window()) {
+            (Some(i), Some(h)) => Some(format!("{} of {count}   {}", i + 1, title(h))),
+            // Which user it is shows best by what is open there.
+            (_, Some(h)) if users[hot] > 0 => Some(title(h)),
+            _ => names.get(hot).map(|n| if count > 1 { format!("{n}  \u{2195}") } else { n.clone() }),
+        };
         self.sheet.paint(cx, Some(30.0 * cx.scale), |c, cx, _, g| {
             let (f, ink) = (cx.scale, cx.ink());
             for (i, r) in cells.iter().enumerate() {
@@ -314,9 +387,19 @@ impl Switcher {
                 }
                 let s = r.w * ICON / CELL;
                 let icon = Rect::new(r.x + (r.w - s) / 2.0, r.y + (r.h - s) / 2.0, s, s);
-                cx.draw_icon(c, &all[i].target, &names[i], icon, 1.0);
+                cx.draw_icon(c, &icons[i], &names[i], icon, 1.0);
+                if users[i] > 0 {
+                    let d = s * 0.36;
+                    let dot = Rect::new(icon.right() - d, icon.bottom() - d, d, d);
+                    let tones = [0x0a84ff, 0xff9500, 0xaf52de, 0x34c759, 0xff2d55, 0x5e5ce6];
+                    c.rrect(dot.grow(1.5 * f), d, Color::WHITE);
+                    c.rrect(dot, d / 2.0, Color::rgb(tones[(users[i] - 1) % tones.len()]));
+                    let m = cx.text.get(&users[i].to_string(), d * 0.62, true, d);
+                    let (x, y) = (dot.x + (d - m.w as f32) / 2.0, dot.y + (d - m.h as f32) / 2.0);
+                    c.mask(&m, x, y, Color::WHITE);
+                }
             }
-            if let (Some(name), Some(r)) = (names.get(hot), cells.get(hot)) {
+            if let (Some(name), Some(r)) = (&label, cells.get(hot)) {
                 let m = cx.text.get(name, 13.0 * f, true, g.w - 24.0 * f);
                 let w = m.w as f32;
                 let x = (r.x + (r.w - w) / 2.0).clamp(g.x + 12.0 * f, (g.right() - w - 12.0 * f).max(g.x));

@@ -7,7 +7,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        Storage::{EnhancedStorage::PKEY_AppUserModel_ID, FileSystem::*, Packaging::Appx::*},
+        Storage::{EnhancedStorage::*, FileSystem::*, Packaging::Appx::*},
         System::{Com::*, Threading::*},
         UI::{
             Shell::{PropertiesSystem::*, *},
@@ -83,7 +83,6 @@ pub fn is_app_window(h: HWND) -> bool {
     }
 }
 
-/// All programs with windows, front window first.
 /// All windows of programs that can be seen, from the front to the back.
 pub fn shown() -> Vec<HWND> {
     let mut all: Vec<HWND> = Vec::with_capacity(256);
@@ -94,7 +93,47 @@ pub fn shown() -> Vec<HWND> {
     all
 }
 
+/// All programs with windows, front window first.
 pub fn running() -> Vec<Running> {
+    gather(|_| None)
+}
+
+/// The same for Alt+Tab, where two users of a browser are two programs, and so is a web page
+/// installed as a program.
+pub fn users() -> Vec<Running> {
+    gather(|h| Badge::of(h).map(|b| b.id))
+}
+
+/// What a window says about itself for the taskbar, where that is more than its program.
+pub struct Badge {
+    pub id: String,
+    pub name: String,
+    /// An icon file.
+    pub icon: Option<String>,
+}
+
+impl Badge {
+    pub fn of(h: HWND) -> Option<Self> {
+        unsafe {
+            let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
+            let get = |key: &PROPERTYKEY| store.GetValue(key).map(|v| v.to_string()).unwrap_or_default();
+            let id = get(&PKEY_AppUserModel_ID);
+            let icon = get(&PKEY_AppUserModel_RelaunchIconResource);
+            // "C:\\path\\file.ico,0"
+            let icon =
+                icon.rsplit_once(',').map_or(icon.as_str(), |(file, _)| file).trim_matches('"').to_string();
+            let name = get(&PKEY_AppUserModel_RelaunchDisplayNameResource);
+            (!id.is_empty()).then(|| Self {
+                id,
+                // A text inside a file, which we do not look up.
+                name: if name.starts_with('@') { String::new() } else { name },
+                icon: (icon.to_lowercase().ends_with(".ico") && Path::new(&icon).is_file()).then_some(icon),
+            })
+        }
+    }
+}
+
+fn gather(id: impl Fn(HWND) -> Option<String>) -> Vec<Running> {
     let mut all: Vec<HWND> = Vec::with_capacity(256);
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
@@ -103,7 +142,10 @@ pub fn running() -> Vec<Running> {
     KNOWN.with_borrow_mut(|k| k.retain(|h, _| all.contains(&HWND(*h as *mut _))));
     for h in all.into_iter().filter(|h| is_app_window(*h)) {
         let Some(target) = target_of(h) else { continue };
-        let key = target.to_lowercase();
+        let mut key = target.to_lowercase();
+        if let Some(id) = id(h) {
+            key = key + "|" + &id;
+        }
         match out.iter_mut().find(|r| r.key == key) {
             Some(r) => r.windows.push(h),
             None => out.push(Running { key, target, windows: vec![h] }),

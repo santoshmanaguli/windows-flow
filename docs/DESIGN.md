@@ -70,6 +70,9 @@ one to give back the taskbar and end. No version is installed twice, so a mislab
 up. It only compares keys with the few it needs while Alt is down; nothing is kept. Windows does not show such a hook the
 keys meant for programs that run as administrator, so there its own switcher appears.
 
+Programs are told apart there by what a window calls itself for the taskbar (`PKEY_AppUserModel_ID`), so two users of a
+browser are two entries. Chrome does not tell who they are, and we do not read its files, so they get numbers.
+
 ## What wakes us
 
 Windows reports every step of the pointer as an object that moved. Hooked for all programs, that would wake the main loop

@@ -220,7 +220,7 @@ impl Settings {
             Tab::Windows => vec![
                 switch(
                     "Full screen when maximised",
-                    "Dock and menu bar wait at the edges",
+                    "Also with windows side by side",
                     Act::FullScreen,
                     c.full_screen,
                 ),

@@ -65,6 +65,7 @@ const HOTKEY_MISSION: i32 = 2;
 const FORCE: usize = 2000;
 const RECENT: usize = 3000;
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+const APPROVED: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
 const NAME: PCWSTR = w!("Windows Flow");
 
 const HELP: &str = "Windows Flow: a dock, menu bar and search for Windows
@@ -263,6 +264,12 @@ struct App {
     /// A maximised window has the whole screen; dock and bar wait at its borders.
     immersive: bool,
     maximised: Vec<HWND>,
+    /// Windows side by side that have the whole screen in the same way.
+    tiles: Vec<HWND>,
+    /// Windows that were so and still have to follow the bar as it comes or goes.
+    refit: Vec<HWND>,
+    /// What the bar and the dock leave free when they are there.
+    free: RECT,
     /// The border the pointer rests at.
     border: u8,
     quit: bool,
@@ -314,10 +321,15 @@ fn run(speed: bool) -> Result<()> {
         fullscreen: false,
         immersive: false,
         maximised: Vec::new(),
+        tiles: Vec::new(),
+        refit: Vec::new(),
+        free: RECT::default(),
         border: 0,
         quit: false,
     };
-    app.bar.login = login(None);
+    // Out of the box we start with Windows. Written anew each time, for the file may have
+    // been moved. Not from a build of a developer.
+    app.bar.login = login((app.cx.cfg.login && !speed && update::possible()).then_some(true));
     // First who is there: a maximised window has the whole screen, and must not be pushed
     // down for the bar and up again.
     app.refresh();
@@ -880,7 +892,7 @@ impl App {
                 let h = HWND(MOVED.load(Ordering::Relaxed));
                 self.genie.look_again();
                 apps::mend(h);
-                if self.is_maximised(h) != self.maximised.contains(&h) {
+                if self.is_maximised(h) != self.maximised.contains(&h) || self.side_by_side() != self.tiles {
                     self.refresh();
                 }
             }
@@ -908,6 +920,7 @@ impl App {
                     let _ = KillTimer(Some(dock), FIT);
                 }
                 self.fit_maximised();
+                self.fit_tiles();
             }
             // Our own wish, so the picture can be there before the window goes. When others
             // minimise a window we hear of it a moment too late, and it is gone for one frame.
@@ -1218,7 +1231,12 @@ impl App {
             apps::mend(*h);
         }
         self.genie.keep(|h| running.iter().any(|r| r.windows.contains(&h)));
-        self.set_immersive(self.cx.cfg.full_screen && !self.maximised.is_empty());
+        self.tiles = self.side_by_side();
+        if !self.tiles.is_empty() {
+            self.refit = self.tiles.clone();
+        }
+        let whole = !self.maximised.is_empty() || !self.tiles.is_empty();
+        self.set_immersive(self.cx.cfg.full_screen && whole);
         self.bar.check_cover(running.iter().flat_map(|r| r.windows.iter().copied()));
         self.dock.update(&mut self.cx, running, active);
         let target = active.and_then(apps::target_of);
@@ -1244,10 +1262,8 @@ impl App {
         }
         if !self.finder.open {
             let used: Vec<String> = self.dock.targets().map(String::from).collect();
-            let (grid, row) = (&self.grid, &self.switcher.all);
-            self.cx.keep_icons(|k| {
-                used.iter().any(|u| u == k) || grid.uses(k) || row.iter().any(|r| r.target == k)
-            });
+            let (grid, row) = (&self.grid, &self.switcher.icons);
+            self.cx.keep_icons(|k| used.iter().any(|u| u == k) || grid.uses(k) || row.iter().any(|r| r == k));
         }
     }
 
@@ -1305,7 +1321,7 @@ impl App {
                     self.close_sheets();
                     // The order of the windows is the order in which they were used.
                     let own = Some(self.settings.sheet.surf.hwnd).filter(|_| self.settings.sheet.open);
-                    self.switcher.begin(&mut self.cx, apps::running(), own);
+                    self.switcher.begin(&mut self.cx, apps::users(), own);
                     unsafe {
                         SetTimer(Some(self.dock.surf.hwnd), SWITCH, Switcher::wait(), None);
                     }
@@ -1325,11 +1341,13 @@ impl App {
             }
         }
         match key {
+            Key::Up => self.switcher.window(-1),
+            Key::Down => self.switcher.window(1),
             Key::Next => self.switcher.go(1),
             Key::Back => self.switcher.go(-1),
             Key::Cancel => self.switcher.end(),
             Key::Choose => {
-                let to = self.switcher.chosen().and_then(|r| r.windows.first().copied());
+                let to = self.switcher.chosen_window();
                 self.switcher.end();
                 if let Some(h) = to {
                     switcher::nothing();
@@ -1430,6 +1448,58 @@ impl App {
                 }
             }
             apps::mend(h);
+        }
+    }
+
+    /// Windows side by side over the whole screen, as in Split View.
+    fn side_by_side(&mut self) -> Vec<HWND> {
+        unsafe {
+            if !self.immersive {
+                let p = Some((&raw mut self.free).cast());
+                let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, p, Default::default());
+            }
+            // The line between them is being moved, and there may be a gap for a moment.
+            if !self.tiles.is_empty() && GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 {
+                SetTimer(Some(self.dock.surf.hwnd), REFRESH, 300, None);
+                return self.tiles.clone();
+            }
+        }
+        let all: Vec<HWND> =
+            apps::shown().into_iter().filter(|h| unsafe { !IsZoomed(*h).as_bool() }).collect();
+        let edges = |r: RECT| [r.left, r.top, r.right, r.bottom];
+        let places: Vec<_> = all.iter().map(|h| edges(crate::stage::frame(*h))).collect();
+        let slack = (10.0 * self.cx.scale) as i32;
+        let row = flow_core::tiles::side_by_side(&places, edges(self.cx.screen), edges(self.free), slack);
+        row.into_iter().map(|i| all[i]).collect()
+    }
+
+    /// Windows does not do this by itself when the free space changes.
+    fn fit_tiles(&mut self) {
+        let mut work = RECT::default();
+        let p = Some((&raw mut work).cast());
+        if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, p, Default::default()) }.is_err() {
+            return;
+        }
+        let near = |a: i32, b: i32| (a - b).abs() <= (10.0 * self.cx.scale) as i32;
+        for h in &self.refit {
+            let (r, mut outer) = (crate::stage::frame(*h), RECT::default());
+            let tall = (near(r.top, self.cx.screen.top) || near(r.top, self.free.top))
+                && (near(r.bottom, self.cx.screen.bottom) || near(r.bottom, self.free.bottom));
+            unsafe {
+                if !tall || IsZoomed(*h).as_bool() || IsIconic(*h).as_bool() {
+                    continue;
+                }
+                let (up, down) = (work.top - r.top, work.bottom - r.bottom);
+                if (up != 0 || down != 0) && GetWindowRect(*h, &mut outer).is_ok() {
+                    let how = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                    let (w, tall) = (outer.right - outer.left, outer.bottom - outer.top - up + down);
+                    let _ = SetWindowPos(*h, None, outer.left, outer.top + up, w, tall, how);
+                }
+            }
+            apps::mend(*h);
+        }
+        if self.tiles.is_empty() {
+            self.refit.clear();
         }
     }
 
@@ -1671,8 +1741,14 @@ impl App {
                 }
             }
             Act::Login => {
-                self.bar.login = login(Some(!self.bar.login));
-                return;
+                c.login = !self.bar.login;
+                if c.login {
+                    // Task Manager may have switched us off there.
+                    unsafe {
+                        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, NAME);
+                    }
+                }
+                self.bar.login = login(Some(c.login));
             }
             Act::EditSettings => {
                 if let Some(p) = store::path(store::CONFIG) {
@@ -1825,6 +1901,13 @@ fn login(set: Option<bool>) -> bool {
             }
             None => {}
         }
-        RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, None, None).is_ok()
+        // What Task Manager says about it: an odd number is off.
+        let (mut said, mut size) = ([0u8; 12], 12u32);
+        let p = Some(said.as_mut_ptr().cast());
+        let off =
+            RegGetValueW(HKEY_CURRENT_USER, APPROVED, NAME, RRF_RT_REG_BINARY, None, p, Some(&mut size))
+                .is_ok()
+                && said[0] & 1 == 1;
+        !off && RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, None, None).is_ok()
     }
 }

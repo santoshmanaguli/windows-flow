@@ -20,8 +20,8 @@ Windows Flow is an independent project. It is not made, endorsed or sponsored by
   and come together.
 - **App switcher.** <kbd>Alt</kbd>+<kbd>Tab</kbd> shows the icons of the open programs in a row, as
   <kbd>⌘</kbd>+<kbd>Tab</kbd> does on a Mac. Keep <kbd>Alt</kbd> down: <kbd>Tab</kbd>, the arrows or the pointer choose, *Q*
-  quits a program, *H* hides it, <kbd>Esc</kbd> changes nothing. <kbd>Alt</kbd>+<kbd>`</kbd> goes to the next window of the same
-  program. *App switcher* in the settings gives Windows' own back. In front of a program that runs as administrator Windows'
+  quits a program, *H* hides it, <kbd>Esc</kbd> changes nothing. <kbd>↑</kbd> <kbd>↓</kbd> go through its windows, and
+  <kbd>Alt</kbd>+<kbd>`</kbd> to the next window of the same program. Two users of a browser are two entries with a number. *App switcher* in the settings gives Windows' own back. In front of a program that runs as administrator Windows'
   own one comes.
 - **Mission Control.** <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>↑</kbd> spreads all windows side by side, live. Click one to go to
   it.
@@ -32,7 +32,7 @@ Windows Flow is an independent project. It is not made, endorsed or sponsored by
 - **Menu bar.** Words and symbols straight on the wallpaper, dark or light to suit it. The corner menu has recent items,
   *Force Quit*, sleep, restart and settings. Menus for the program in front: hide, quit, minimise, zoom, left and right
   half, all its windows. With one menu open, slide to the next.
-- **Full screen.** A maximised window gets the whole screen. Rest the pointer at the top or bottom edge, and the menu bar
+- **Full screen.** A maximised window gets the whole screen, and so do windows side by side. Rest the pointer at the top or bottom edge, and the menu bar
   or the dock comes back. *Full screen when maximised* in the settings turns this off.
 - **Wi-Fi menu and calendar** open under their symbols. Networks Windows already knows are joined with one click; for a
   new password Windows' own window opens. Windows 11 lists networks only while Location is switched on.
@@ -62,7 +62,7 @@ do that by hand:
 windows-flow --restore
 ```
 
-To remove Windows Flow: switch *Open at login* off if you used it, quit, then delete the file and `%APPDATA%\Windows Flow`.
+To remove Windows Flow: switch *Open at login* off, quit, then delete the file and `%APPDATA%\Windows Flow`.
 
 ## Not smooth, or no movement at all?
 
